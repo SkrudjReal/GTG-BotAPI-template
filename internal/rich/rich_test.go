@@ -1,0 +1,275 @@
+package rich_test
+
+import (
+	"testing"
+
+	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG/schema"
+	"github.com/i-execute/GTG/tl"
+)
+
+func TestParseHTMLWithTGEmojiAndBlockquote(t *testing.T) {
+	src := rich.DefaultIcons.Sparkle.HTML() + ` <b>Welcome!</b>` + "\n" +
+		`<blockquote expandable>Hidden details with ` + rich.DefaultIcons.Rocket.HTML() + `</blockquote>`
+
+	text, entities, err := rich.ParseHTML(src)
+	if err != nil {
+		t.Fatalf("ParseHTML failed: %v", err)
+	}
+	if text == "" {
+		t.Fatal("expected non-empty parsed text")
+	}
+	var sawEmoji, sawQuote bool
+	for _, raw := range entities {
+		ent := raw.(tl.Dynamic)
+		switch ent.Name {
+		case "messageEntityCustomEmoji":
+			sawEmoji = true
+			if ent.Fields["document_id"].(int64) == 0 {
+				t.Fatal("expected non-zero document_id")
+			}
+		case "messageEntityBlockquote":
+			sawQuote = true
+			if collapsed, _ := ent.Fields["collapsed"].(bool); !collapsed {
+				t.Fatal("expected expandable blockquote to set collapsed=true")
+			}
+		}
+	}
+	if !sawEmoji || !sawQuote {
+		t.Fatalf("expected custom emoji (%v) and blockquote (%v)", sawEmoji, sawQuote)
+	}
+}
+
+func TestLayer236RichMessageAndStyledKeyboardEncode(t *testing.T) {
+	codec := schema.Builtin()
+
+	rm := rich.NewMessage().
+		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" GTG MTProto Bot")).
+		Paragraph(rich.Bold(rich.Plain("Native Layer 236 RichMessage")), rich.Plain(" with custom emoji.")).
+		Blockquote(true, rich.Plain("FAQ"), rich.Plain("Expandable quote block.")).
+		CodeBlock("go", "go run ./cmd/bot").
+		List(
+			rich.Concat(rich.Emoji(rich.DefaultIcons.Check), rich.Plain(" Throttling middleware")),
+			rich.Concat(rich.Emoji(rich.DefaultIcons.WebApp), rich.Plain(" Telegram Mini App")),
+		).
+		Divider()
+
+	kb := rich.NewKeyboard().
+		Row(
+			rich.WebAppButton("Open Mini App", "https://example.com/webapp", rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
+			rich.CallbackButton("Help", "menu:help", rich.StyleSuccess, rich.DefaultIcons.Sparkle.ID),
+		).
+		Row(
+			rich.SwitchInlineButton("Try Inline in Chat", "card ", false, []string{"inlineQueryPeerTypeChat", "inlineQueryPeerTypeMegagroup"}, rich.StyleDefault, rich.DefaultIcons.Search.ID),
+			rich.CopyButton("Copy Command", "/help", rich.StyleDanger, rich.DefaultIcons.Close.ID),
+		)
+
+	req := tl.Dynamic{
+		Name: "messages.sendMessage",
+		Fields: map[string]any{
+			"flags":        int32((1 << 2) | (1 << 23)),
+			"peer":         tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
+			"message":      "Fallback plain text",
+			"random_id":    int64(42),
+			"reply_markup": kb.BuildTL(),
+			"rich_message": rm.BuildTL(),
+		},
+	}
+
+	wire, err := codec.Encode(req)
+	if err != nil {
+		t.Fatalf("Encode messages.sendMessage with InputRichMessage + styled keyboard failed: %v", err)
+	}
+	if len(wire) < 32 {
+		t.Fatalf("unexpected tiny wire payload: %d bytes", len(wire))
+	}
+
+	inlineReq := tl.Dynamic{
+		Name: "messages.setInlineBotResults",
+		Fields: map[string]any{
+			"flags":      int32(1 << 4),
+			"query_id":   int64(999),
+			"cache_time": int32(60),
+			"switch_webview": tl.Dynamic{
+				Name:   "inlineBotWebView",
+				Fields: map[string]any{"text": "Open Mini App", "url": "https://example.com/webapp"},
+			},
+			"results": []any{
+				tl.Dynamic{
+					Name: "inputBotInlineResult",
+					Fields: map[string]any{
+						"flags":       int32((1 << 1) | (1 << 2)),
+						"id":          "rich-demo",
+						"type":        "article",
+						"title":       "GTG Rich Card",
+						"description": "Send a Layer 236 RichMessage card",
+						"send_message": tl.Dynamic{
+							Name: "inputBotInlineMessageRichMessage",
+							Fields: map[string]any{
+								"flags":        int32(1 << 2),
+								"reply_markup": kb.BuildTL(),
+								"rich_message": rm.BuildTL(),
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	if _, err := codec.Encode(inlineReq); err != nil {
+		t.Fatalf("Encode messages.setInlineBotResults with inputBotInlineMessageRichMessage failed: %v", err)
+	}
+
+	// Verify Bot API 10.2-10.5 modern TL blocks: Thinking, Table, Date, TonAddress,
+	// TextButton, DisabledButton, Streaming Draft, Ephemeral, Todo, BotSettings, Widget, Guard.
+	modernRM := rich.NewMessage().
+		Title(rich.Plain("Bot API 10.5 Full Coverage")).
+		Thinking(rich.Plain("Reasoning trace...")).
+		Paragraph(
+			rich.Date(1797000000, "Dec 11, 2026", false, true, true),
+			rich.Plain(" · "),
+			rich.TonAddress("EQD0vdSA_NedR9uvbgN9EikRX-suesDxGeFg69XQMavfLqIw"),
+			rich.Plain(" "),
+			rich.TextButton(rich.Plain("Action"), tl.Dynamic{Name: "inlineButtonTypeUrl", Fields: map[string]any{"url": "https://example.com"}}, rich.StylePrimary, false),
+		).
+		Table("Metrics", true, true, true, [][]rich.TableCell{
+			{{Text: rich.Plain("Feature"), Header: true}, {Text: rich.Plain("Layer 236"), Header: true}},
+			{{Text: rich.Plain("RichMessage")}, {Text: rich.Plain("OK")}},
+		})
+
+	modernReqs := []tl.Dynamic{
+		{
+			Name: "ephemeral.sendMessage",
+			Fields: map[string]any{
+				"flags":        int32((1 << 3) | (1 << 4) | (1 << 8)),
+				"peer":         tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
+				"receiver_id":  tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}},
+				"message":      "ephemeral",
+				"reply_markup": rich.NewKeyboard().ForceReply().Row(rich.DisabledButton("Locked", 0)).BuildTL(),
+				"rich_message": modernRM.BuildTL(),
+				"random_id":    int64(101),
+			},
+		},
+		{
+			Name: "messages.setTyping",
+			Fields: map[string]any{
+				"flags": int32(0),
+				"peer":  tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
+				"action": tl.Dynamic{
+					Name: "inputSendMessageRichMessageDraftAction",
+					Fields: map[string]any{
+						"flags":        int32((1 << 0) | (1 << 1)),
+						"can_stop":     true,
+						"keep_on_stop": true,
+						"random_id":    int64(202),
+						"rich_message": modernRM.BuildTL(),
+					},
+				},
+			},
+		},
+		{
+			Name: "bots.setBotSettings",
+			Fields: map[string]any{
+				"flags":         int32((1 << 1) | (1 << 9) | (1 << 10) | (1 << 13)),
+				"inline_mode":   tl.Dynamic{Name: "boolTrue", Fields: map[string]any{}},
+				"guestchat":     tl.Dynamic{Name: "boolTrue", Fields: map[string]any{}},
+				"guard":         tl.Dynamic{Name: "boolTrue", Fields: map[string]any{}},
+				"forum_sidebar": tl.Dynamic{Name: "boolTrue", Fields: map[string]any{}},
+			},
+		},
+		{
+			Name: "messages.setBotWidgetQueryAnswer",
+			Fields: map[string]any{
+				"flags":    int32(1 << 0),
+				"query_id": int64(303),
+				"result":   `{"ok":true}`,
+			},
+		},
+		{
+			Name: "bots.setJoinChatResults",
+			Fields: map[string]any{
+				"query_id": int64(404),
+				"result":   tl.Dynamic{Name: "joinChatBotResultWebView", Fields: map[string]any{"url": "https://example.com/webapp"}},
+			},
+		},
+		{
+			Name: "messages.setBotGuestChatResult",
+			Fields: map[string]any{
+				"query_id": int64(505),
+				"result": tl.Dynamic{
+					Name: "inputBotInlineResult",
+					Fields: map[string]any{
+						"flags": int32(1 << 1),
+						"id":    "guest-1",
+						"type":  "article",
+						"title": "Guest",
+						"send_message": tl.Dynamic{
+							Name:   "inputBotInlineMessageRichMessage",
+							Fields: map[string]any{"flags": int32(0), "rich_message": modernRM.BuildTL()},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name: "messages.toggleSuggestedPostApproval",
+			Fields: map[string]any{
+				"flags":  int32(0),
+				"peer":   tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
+				"msg_id": int32(77),
+			},
+		},
+		{
+			Name: "messages.sendMedia",
+			Fields: map[string]any{
+				"flags": int32(0),
+				"peer":  tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
+				"media": tl.Dynamic{
+					Name: "inputMediaTodo",
+					Fields: map[string]any{
+						"todo": tl.Dynamic{
+							Name: "todoList",
+							Fields: map[string]any{
+								"flags": int32(1 << 1),
+								"title": tl.Dynamic{Name: "textWithEntities", Fields: map[string]any{"text": "Tasks", "entities": []any{}}},
+								"list": []any{
+									tl.Dynamic{
+										Name: "todoItem",
+										Fields: map[string]any{
+											"id":    int32(1),
+											"title": tl.Dynamic{Name: "textWithEntities", Fields: map[string]any{"text": "Ship", "entities": []any{}}},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				"message":   "",
+				"random_id": int64(606),
+			},
+		},
+	}
+	for _, r := range modernReqs {
+		if _, err := codec.Encode(r); err != nil {
+			t.Fatalf("Encode %s failed: %v", r.Name, err)
+		}
+	}
+}
+
+func BenchmarkNormalizeTGEmojiPlain(b *testing.B) {
+	const src = "<b>Plain HTML message without custom emoji</b>"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = rich.NormalizeTGEmoji(src)
+	}
+}
+
+func BenchmarkNormalizeTGEmojiWithTags(b *testing.B) {
+	src := rich.DefaultIcons.Sparkle.HTML() + " <b>Hello</b> " + rich.DefaultIcons.Rocket.HTML()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = rich.NormalizeTGEmoji(src)
+	}
+}

@@ -1,0 +1,883 @@
+package bot
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/SkrudjReal/gtg-bot-template/internal/ai"
+	"github.com/SkrudjReal/gtg-bot-template/internal/broker"
+	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
+	"github.com/SkrudjReal/gtg-bot-template/internal/config"
+	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
+	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
+	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG/client"
+	"github.com/i-execute/GTG/entities"
+	"github.com/i-execute/GTG/session"
+	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
+)
+
+const maxChatMeta = 65536
+
+// Engine wraps a GTG MTProto Managed client, entity cache, middleware pipeline,
+// and command/inline/callback/group handlers.
+type Engine struct {
+	cfg        config.Config
+	log        *slog.Logger
+	repo       domain.Repository
+	cache      cache.Store
+	broker     broker.Publisher
+	metrics    *observability.Metrics
+	aiRunner   *ai.AgentRunner
+	decider    *ai.DecisionClient
+	embeddings *ai.GeminiEmbeddings
+	managed    *client.Managed
+	entities   *entities.Cache
+	dispatch   middleware.HandlerFunc
+
+	mu          sync.RWMutex
+	selfID      int64
+	botUsername string
+	chatMeta    map[int64]chatSummary
+}
+
+type chatSummary struct {
+	Kind       domain.ChatKind
+	Title      string
+	Username   string
+	AccessHash int64
+}
+
+func NewEngine(
+	cfg config.Config,
+	log *slog.Logger,
+	repo domain.Repository,
+	cacheStore cache.Store,
+	pub broker.Publisher,
+	metrics *observability.Metrics,
+) *Engine {
+	e := &Engine{
+		cfg:     cfg,
+		log:     log,
+		repo:    repo,
+		cache:   cacheStore,
+		broker:  pub,
+		metrics: metrics,
+		aiRunner: ai.NewAgentRunner(ai.RunnerConfig{
+			HomesBaseDir:    cfg.AIHomesDir,
+			CodexBin:        cfg.CodexBin,
+			CodexModel:      cfg.CodexModel,
+			CodexEffort:     cfg.CodexEffort,
+			AGYBin:          cfg.AGYBin,
+			AGYModel:        cfg.AGYModel,
+			MaxLiveSessions: cfg.AIMaxLiveSessions,
+			Timeout:         cfg.AITimeout,
+		}),
+		decider: ai.NewDecisionClient(ai.DecisionConfig{
+			Provider:      ai.DecisionProvider(cfg.AIDecisionProvider),
+			OpenAIAPIKey:  cfg.OpenAIAPIKey,
+			JevBaseURL:    cfg.JevBaseURL,
+			JevAPIKey:     cfg.JevAPIKey,
+			JevKillSwitch: cfg.JevKillSwitch,
+			LayaBaseURL:   cfg.LayaBaseURL,
+			LayaModel:     cfg.LayaModel,
+			LayaAPIKey:    cfg.LayaAPIKey,
+			GeminiAPIKey:  cfg.GeminiAPIKey,
+			GeminiModel:   cfg.GeminiModel,
+		}),
+		embeddings: ai.NewGeminiEmbeddings(ai.EmbeddingsConfig{
+			APIKey:     cfg.GeminiAPIKey,
+			Model:      cfg.GeminiEmbedModel,
+			Dimensions: cfg.GeminiEmbedDim,
+		}),
+		entities: entities.New(),
+		chatMeta: make(map[int64]chatSummary),
+	}
+
+	serializer := middleware.NewPerUserSerializer()
+	e.dispatch = middleware.Chain(
+		e.routeEvent,
+		middleware.Recover(log, metrics),
+		middleware.Observe(log, metrics),
+		middleware.Throttle(middleware.ThrottleOptions{
+			Store:   cacheStore,
+			Window:  cfg.ThrottleWindow,
+			Burst:   cfg.ThrottleBurst,
+			IsAdmin: cfg.IsAdmin,
+			Logger:  log,
+			Metrics: metrics,
+			OnThrottled: func(ctx context.Context, ev *middleware.Event, retryAfter time.Duration) {
+				if ev.Kind == middleware.KindCallback && ev.QueryID != 0 {
+					_ = e.AnswerCallback(ctx, ev.QueryID, fmt.Sprintf("Slow down! Try again in %s", retryAfter.Round(100*time.Millisecond)), true)
+				} else if cfg.ThrottleDelete && ev.Kind == middleware.KindMessage && ev.ChatID != 0 && ev.MessageID != 0 {
+					_ = e.DeleteMessages(ctx, ev.ChatID, []int32{ev.MessageID})
+				}
+			},
+		}),
+		serializer.Middleware(),
+	)
+	return e
+}
+
+// Run bootstraps or restores the MTProto vault, authorizes the bot, registers
+// scoped bot commands, and processes continuous MTProto updates until ctx ends.
+func (e *Engine) Run(ctx context.Context) error {
+	cliCfg, err := e.loadOrBootstrapConfig(ctx)
+	if err != nil {
+		return err
+	}
+	cliCfg.UpdateBuffer = 4096
+	if e.cfg.ProxyAddr != "" && e.cfg.ProxySec != "" {
+		secretBytes, err := hex.DecodeString(e.cfg.ProxySec)
+		if err != nil {
+			return fmt.Errorf("bot: decode TG_MTPROXY_SECRET: %w", err)
+		}
+		cliCfg.Proxy = &client.ProxyConfig{
+			Address: e.cfg.ProxyAddr,
+			Secret:  secretBytes,
+		}
+	}
+
+	resolver := client.DCMapResolver(nil, client.Intermediate, e.cfg.TestDC)
+	managed, err := client.DialManaged(cliCfg, resolver, client.RetryPolicy{
+		MaxAttempts:  5,
+		Backoff:      250 * time.Millisecond,
+		MaxFloodWait: 30 * time.Second,
+	})
+	if err != nil {
+		return fmt.Errorf("bot: dial managed: %w", err)
+	}
+	e.managed = managed
+	defer func() {
+		_ = e.saveVaultState()
+		_ = managed.Close()
+	}()
+
+	if _, err := managed.AuthorizeBot(ctx, []byte(e.cfg.BotToken)); err != nil {
+		return fmt.Errorf("bot: auth.importBotAuthorization: %w", err)
+	}
+
+	if err := e.loadSelf(ctx); err != nil {
+		return fmt.Errorf("bot: load self: %w", err)
+	}
+	if err := e.saveVaultState(); err != nil {
+		e.log.Warn("vault save failed", "err", err)
+	}
+	if err := e.RegisterCommands(ctx); err != nil {
+		e.log.Warn("setBotCommands failed", "err", err)
+	}
+
+	e.log.Info("mtproto bot online",
+		"bot_id", e.SelfID(),
+		"username", e.BotUsername(),
+		"dc", e.cfg.DC,
+		"workers", e.cfg.EventWorkers,
+		"db", e.cfg.DBDriver,
+		"cache", e.cfg.CacheDriver,
+		"broker", e.cfg.BrokerDriver,
+	)
+
+	qSize := e.cfg.EventQueueSize
+	if qSize <= 0 {
+		qSize = 4096
+	}
+	workers := e.cfg.EventWorkers
+	if workers <= 0 {
+		workers = 8
+	}
+	queue := make(chan *middleware.Event, qSize)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ev := range queue {
+				if err := e.dispatch(ctx, ev); err != nil {
+					e.log.Error("dispatch error", "kind", ev.Kind, "err", err)
+				}
+			}
+		}()
+	}
+
+	err = managed.RunUpdates(ctx, func(uCtx context.Context, res *client.ObjectResult) error {
+		if res == nil || res.Object() == nil {
+			return nil
+		}
+		obj := res.Object()
+		// Zero-Dynamic fast-path: ingest peers directly from tlpack.Object and
+		// skip non-actionable updates (typing, read receipts, user status) with 0 map allocs.
+		_ = e.entities.IngestObject(obj)
+		e.ingestChatsFromObject(obj)
+		if !hasActionableUpdate(obj) {
+			return nil
+		}
+		dyn := res.Dynamic()
+		for _, ev := range e.extractEvents(dyn) {
+			select {
+			case queue <- ev:
+			case <-uCtx.Done():
+				return uCtx.Err()
+			}
+		}
+		return nil
+	})
+	close(queue)
+	wg.Wait()
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+func (e *Engine) SelfID() int64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.selfID
+}
+
+func (e *Engine) BotUsername() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.botUsername
+}
+
+func (e *Engine) loadOrBootstrapConfig(ctx context.Context) (client.Config, error) {
+	cred, err := e.vaultCredential()
+	if err != nil {
+		return client.Config{}, err
+	}
+	defer cred.Destroy()
+
+	if store, err := session.LoadFile(e.cfg.VaultPath, cred); err == nil {
+		acc, getErr := store.Get("bot")
+		store.Destroy()
+		if getErr == nil {
+			cfg, cfgErr := client.ConfigFromAccount(acc, e.cfg.APIID, []byte(e.cfg.APIHash))
+			acc.Destroy()
+			if cfgErr == nil {
+				e.log.Info("restored MTProto session from vault", "path", e.cfg.VaultPath, "dc", cfg.DC)
+				return cfg, nil
+			}
+		}
+	}
+
+	endpoint := dcEndpoint(e.cfg.DC)
+	res, err := client.CreateAuthKey(ctx, endpoint, client.Intermediate, e.cfg.TestDC, e.cfg.DC)
+	if err != nil {
+		return client.Config{}, fmt.Errorf("bot: create auth key on dc%d: %w", e.cfg.DC, err)
+	}
+	return client.Config{
+		Endpoint:      res.Endpoint,
+		Transport:     res.Transport,
+		AuthKey:       res.AuthKey,
+		ServerSalt:    res.ServerSalt,
+		TimeOffset:    res.TimeOffset,
+		APIID:         e.cfg.APIID,
+		APIHash:       []byte(e.cfg.APIHash),
+		DeviceModel:   e.cfg.AppName,
+		SystemVersion: "Linux",
+		AppVersion:    "1.0.0",
+		Language:      "en",
+		DC:            res.DC,
+	}, nil
+}
+
+func (e *Engine) saveVaultState() error {
+	if e.managed == nil || e.cfg.VaultPath == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(e.cfg.VaultPath), 0o700); err != nil {
+		return err
+	}
+	cred, err := e.vaultCredential()
+	if err != nil {
+		return err
+	}
+	defer cred.Destroy()
+
+	cfg := e.managed.Config()
+	if salt, offset, ok := e.managed.SessionState(); ok {
+		cfg.ServerSalt = salt
+		cfg.TimeOffset = offset
+	}
+	store := session.NewStore()
+	defer store.Destroy()
+	acc := session.Account{
+		Kind:       session.BotAccount,
+		DCID:       int32(cfg.DC),
+		DCs:        session.ProductionDCs(),
+		AuthKey:    append([]byte(nil), cfg.AuthKey...),
+		ServerSalt: cfg.ServerSalt,
+		TimeOffset: cfg.TimeOffset,
+		Updates:    session.Updates{Channels: make(map[int64]int32)},
+	}
+	defer acc.Destroy()
+	if err := store.Put("bot", acc); err != nil {
+		return err
+	}
+	return session.SaveFile(e.cfg.VaultPath, store, cred)
+}
+
+func (e *Engine) vaultCredential() (session.Credential, error) {
+	seed := e.cfg.VaultKey
+	if seed == "" {
+		seed = e.cfg.APIHash
+	}
+	sum := sha256.Sum256([]byte("gtg-bot-template-vault\x00" + seed))
+	return session.NewMachineCredential(sum[:], []byte(e.cfg.AppName))
+}
+
+func (e *Engine) loadSelf(ctx context.Context) error {
+	val, err := e.managed.Call(ctx, tl.Dynamic{
+		Name: "users.getUsers",
+		Fields: map[string]any{
+			"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	items, _ := val.Fields["items"].([]any)
+	for _, raw := range items {
+		u, ok := raw.(tl.Dynamic)
+		if !ok {
+			continue
+		}
+		id, _ := asInt64(u.Fields["id"])
+		username, _ := u.Fields["username"].(string)
+		if id != 0 {
+			e.mu.Lock()
+			e.selfID = id
+			e.botUsername = username
+			e.mu.Unlock()
+			return nil
+		}
+	}
+	return errors.New("bot self user not found in users.getUsers")
+}
+
+func (e *Engine) routeEvent(ctx context.Context, ev *middleware.Event) error {
+	switch ev.Kind {
+	case middleware.KindMessage:
+		return e.handleMessage(ctx, ev)
+	case middleware.KindCallback:
+		return e.handleCallback(ctx, ev)
+	case middleware.KindInlineQuery:
+		return e.handleInlineQuery(ctx, ev)
+	case middleware.KindChatMember:
+		return e.handleChatMember(ctx, ev)
+	case middleware.KindWidgetQuery:
+		return e.handleWidgetQuery(ctx, ev)
+	case middleware.KindGuestQuery:
+		return e.handleGuestQuery(ctx, ev)
+	case middleware.KindJoinRequest:
+		return e.handleJoinRequest(ctx, ev)
+	case middleware.KindPrecheckout:
+		return e.handlePrecheckout(ctx, ev)
+	default:
+		return nil
+	}
+}
+
+func (e *Engine) handleMessage(ctx context.Context, ev *middleware.Event) error {
+	// Service action inside message (group add/join/kick fallback)
+	if action, ok := ev.Raw.Fields["action"].(tl.Dynamic); ok {
+		return e.handleServiceAction(ctx, ev, action)
+	}
+
+	cmd, args := parseCommand(ev.Text, e.BotUsername())
+	switch cmd {
+	case "start":
+		return e.handleStart(ctx, ev, args)
+	case "help":
+		return e.handleHelp(ctx, ev)
+	case "chatinfo":
+		return e.handleChatInfo(ctx, ev)
+	case "miniapp":
+		return e.handleMiniAppShortcut(ctx, ev)
+	case "ephemeral":
+		return e.handleEphemeralDemo(ctx, ev)
+	case "checklist":
+		return e.handleChecklistDemo(ctx, ev)
+	case "ai":
+		return e.handleAI(ctx, ev, args)
+	case "decide":
+		return e.handleDecide(ctx, ev, args)
+	default:
+		return nil
+	}
+}
+
+// --- High-level MTProto send/edit helpers ---
+
+func (e *Engine) SendRichMessage(ctx context.Context, chatID int64, rm *rich.Message, kb *rich.Keyboard) error {
+	peer, ok := e.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("bot: unknown peer %d", chatID)
+	}
+	flags := int32(1 << 23) // rich_message
+	fallbackText, fallbackEnts, err := rm.FallbackText()
+	if err != nil {
+		return err
+	}
+	if fallbackText == "" {
+		fallbackText = "GTG RichMessage"
+	}
+	fields := map[string]any{
+		"peer":         peer,
+		"message":      fallbackText,
+		"random_id":    randomInt64(),
+		"rich_message": rm.BuildTL(),
+	}
+	if len(fallbackEnts) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = fallbackEnts
+	}
+	if kb != nil {
+		flags |= 1 << 2
+		fields["reply_markup"] = kb.BuildTL()
+	}
+	fields["flags"] = flags
+	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	return err
+}
+
+func (e *Engine) SendHTML(ctx context.Context, chatID int64, htmlText string, kb *rich.Keyboard) error {
+	peer, ok := e.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("bot: unknown peer %d", chatID)
+	}
+	text, ents, err := rich.ParseHTML(htmlText)
+	if err != nil {
+		return err
+	}
+	flags := int32(0)
+	fields := map[string]any{
+		"peer":      peer,
+		"message":   text,
+		"random_id": randomInt64(),
+	}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	if kb != nil {
+		flags |= 1 << 2
+		fields["reply_markup"] = kb.BuildTL()
+	}
+	fields["flags"] = flags
+	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	return err
+}
+
+func (e *Engine) EditRichMessage(ctx context.Context, chatID int64, msgID int32, rm *rich.Message, kb *rich.Keyboard) error {
+	peer, ok := e.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("bot: unknown peer %d", chatID)
+	}
+	flags := int32((1 << 11) | (1 << 23))
+	fallbackText, fallbackEnts, err := rm.FallbackText()
+	if err != nil {
+		return err
+	}
+	if fallbackText == "" {
+		fallbackText = "GTG RichMessage"
+	}
+	fields := map[string]any{
+		"peer":         peer,
+		"id":           msgID,
+		"message":      fallbackText,
+		"rich_message": rm.BuildTL(),
+	}
+	if len(fallbackEnts) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = fallbackEnts
+	}
+	if kb != nil {
+		flags |= 1 << 2
+		fields["reply_markup"] = kb.BuildTL()
+	}
+	fields["flags"] = flags
+	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	return err
+}
+
+func (e *Engine) AnswerCallback(ctx context.Context, queryID int64, text string, alert bool) error {
+	flags := int32(0)
+	fields := map[string]any{
+		"query_id":   queryID,
+		"cache_time": int32(0),
+	}
+	if text != "" {
+		flags |= 1 << 0
+		fields["message"] = text
+	}
+	if alert {
+		flags |= 1 << 1
+		fields["alert"] = true
+	}
+	fields["flags"] = flags
+	_, err := e.managed.Call(ctx, tl.Dynamic{Name: "messages.setBotCallbackAnswer", Fields: fields})
+	return err
+}
+
+func (e *Engine) DeleteMessages(ctx context.Context, chatID int64, ids []int32) error {
+	idList := make([]any, 0, len(ids))
+	for _, id := range ids {
+		idList = append(idList, id)
+	}
+	if peer, ok := e.entities.PeerByID(chatID); ok && peer.Name == "inputPeerChannel" {
+		_, err := e.managed.Call(ctx, tl.Dynamic{
+			Name: "channels.deleteMessages",
+			Fields: map[string]any{
+				"channel": tl.Dynamic{
+					Name: "inputChannel",
+					Fields: map[string]any{
+						"channel_id":  peer.Fields["channel_id"],
+						"access_hash": peer.Fields["access_hash"],
+					},
+				},
+				"id": idList,
+			},
+		})
+		return err
+	}
+	_, err := e.managed.Call(ctx, tl.Dynamic{
+		Name: "messages.deleteMessages",
+		Fields: map[string]any{
+			"flags":  int32(1 << 0),
+			"revoke": true,
+			"id":     idList,
+		},
+	})
+	return err
+}
+
+// --- Entity ingestion & zero-Dynamic object fast-filter ---
+
+func (e *Engine) ingestChatsFromObject(obj *tlpack.Object) {
+	if obj == nil {
+		return
+	}
+	chatsVal, ok := obj.Field("chats")
+	if !ok {
+		return
+	}
+	items, ok := chatsVal.List()
+	if !ok || len(items) == 0 {
+		return
+	}
+	e.mu.Lock()
+	if len(e.chatMeta) >= maxChatMeta {
+		clear(e.chatMeta)
+	}
+	for _, item := range items {
+		c, ok := item.Object()
+		if !ok || c == nil || c.Plan() == nil {
+			continue
+		}
+		idVal, ok := c.Field("id")
+		if !ok {
+			continue
+		}
+		id, ok := idVal.Int64()
+		if !ok || id == 0 {
+			continue
+		}
+		var title, username string
+		var hash int64
+		if v, ok := c.Field("title"); ok {
+			title, _ = v.String()
+		}
+		if v, ok := c.Field("username"); ok {
+			username, _ = v.String()
+		}
+		if v, ok := c.Field("access_hash"); ok {
+			hash, _ = v.Int64()
+		}
+		kind := domain.ChatGroup
+		if c.Plan().Name == "channel" {
+			if v, ok := c.Field("megagroup"); ok {
+				if mega, _ := v.True(); mega {
+					kind = domain.ChatSupergroup
+				} else {
+					kind = domain.ChatChannel
+				}
+			} else {
+				kind = domain.ChatChannel
+			}
+		}
+		e.chatMeta[id] = chatSummary{Kind: kind, Title: title, Username: username, AccessHash: hash}
+	}
+	e.mu.Unlock()
+}
+
+func hasActionableUpdate(obj *tlpack.Object) bool {
+	if obj == nil || obj.Plan() == nil {
+		return false
+	}
+	switch obj.Plan().Name {
+	case "updateShortMessage", "updateShortChatMessage",
+		"updateNewMessage", "updateNewChannelMessage",
+		"updateBotCallbackQuery", "updateBotInlineQuery",
+		"updateChatParticipant", "updateChannelParticipant",
+		"updateBotWidgetQuery", "updateBotGuestChatQuery",
+		"updateBotChatInviteRequester", "updateBotPrecheckoutQuery":
+		return true
+	case "updateShort":
+		if v, ok := obj.Field("update"); ok {
+			if sub, ok := v.Object(); ok {
+				return hasActionableUpdate(sub)
+			}
+		}
+		return false
+	case "updates", "updatesCombined":
+		if v, ok := obj.Field("updates"); ok {
+			if items, ok := v.List(); ok {
+				for _, it := range items {
+					if sub, ok := it.Object(); ok && hasActionableUpdate(sub) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
+	switch val.Name {
+	case "updates", "updatesCombined":
+		list, _ := val.Fields["updates"].([]any)
+		var out []*middleware.Event
+		for _, raw := range list {
+			if sub, ok := raw.(tl.Dynamic); ok {
+				out = append(out, e.extractEvents(sub)...)
+			}
+		}
+		return out
+	case "updateShort":
+		if sub, ok := val.Fields["update"].(tl.Dynamic); ok {
+			return e.extractEvents(sub)
+		}
+	case "updateShortMessage":
+		uid, _ := asInt64(val.Fields["user_id"])
+		msgID, _ := asInt32(val.Fields["id"])
+		text, _ := val.Fields["message"].(string)
+		return []*middleware.Event{{
+			Kind:      middleware.KindMessage,
+			UserID:    uid,
+			ChatID:    uid,
+			MessageID: msgID,
+			Text:      text,
+			Raw:       val,
+		}}
+	case "updateShortChatMessage":
+		uid, _ := asInt64(val.Fields["from_id"])
+		chatID, _ := asInt64(val.Fields["chat_id"])
+		msgID, _ := asInt32(val.Fields["id"])
+		text, _ := val.Fields["message"].(string)
+		return []*middleware.Event{{
+			Kind:      middleware.KindMessage,
+			UserID:    uid,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Text:      text,
+			Raw:       val,
+		}}
+	case "updateNewMessage", "updateNewChannelMessage":
+		msg, ok := val.Fields["message"].(tl.Dynamic)
+		if !ok {
+			return nil
+		}
+		if outFlag, _ := msg.Fields["out"].(bool); outFlag {
+			return nil
+		}
+		chatID := peerID(msg.Fields["peer_id"])
+		userID := peerID(msg.Fields["from_id"])
+		if userID == 0 {
+			userID = chatID
+		}
+		msgID, _ := asInt32(msg.Fields["id"])
+		text, _ := msg.Fields["message"].(string)
+		return []*middleware.Event{{
+			Kind:      middleware.KindMessage,
+			UserID:    userID,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Text:      text,
+			Raw:       msg,
+		}}
+	case "updateBotCallbackQuery":
+		qid, _ := asInt64(val.Fields["query_id"])
+		uid, _ := asInt64(val.Fields["user_id"])
+		chatID := peerID(val.Fields["peer"])
+		msgID, _ := asInt32(val.Fields["msg_id"])
+		dataBytes, _ := val.Fields["data"].([]byte)
+		return []*middleware.Event{{
+			Kind:      middleware.KindCallback,
+			QueryID:   qid,
+			UserID:    uid,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Data:      string(dataBytes),
+			Raw:       val,
+		}}
+	case "updateBotInlineQuery":
+		qid, _ := asInt64(val.Fields["query_id"])
+		uid, _ := asInt64(val.Fields["user_id"])
+		q, _ := val.Fields["query"].(string)
+		return []*middleware.Event{{
+			Kind:    middleware.KindInlineQuery,
+			QueryID: qid,
+			UserID:  uid,
+			Text:    q,
+			Raw:     val,
+		}}
+	case "updateChatParticipant", "updateChannelParticipant":
+		chatID, _ := asInt64(val.Fields["chat_id"])
+		if chatID == 0 {
+			chatID, _ = asInt64(val.Fields["channel_id"])
+		}
+		uid, _ := asInt64(val.Fields["user_id"])
+		return []*middleware.Event{{
+			Kind:   middleware.KindChatMember,
+			UserID: uid,
+			ChatID: chatID,
+			Raw:    val,
+		}}
+	case "updateBotWidgetQuery":
+		qid, _ := asInt64(val.Fields["query_id"])
+		uid, _ := asInt64(val.Fields["user_id"])
+		chatID := peerID(val.Fields["peer"])
+		msgID, _ := asInt32(val.Fields["msg_id"])
+		dataBytes, _ := val.Fields["data"].([]byte)
+		return []*middleware.Event{{
+			Kind:      middleware.KindWidgetQuery,
+			QueryID:   qid,
+			UserID:    uid,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Data:      string(dataBytes),
+			Raw:       val,
+		}}
+	case "updateBotGuestChatQuery":
+		qid, _ := asInt64(val.Fields["query_id"])
+		return []*middleware.Event{{
+			Kind:    middleware.KindGuestQuery,
+			QueryID: qid,
+			Raw:     val,
+		}}
+	case "updateBotChatInviteRequester":
+		qid, _ := asInt64(val.Fields["query_id"])
+		uid, _ := asInt64(val.Fields["user_id"])
+		chatID := peerID(val.Fields["peer"])
+		return []*middleware.Event{{
+			Kind:    middleware.KindJoinRequest,
+			QueryID: qid,
+			UserID:  uid,
+			ChatID:  chatID,
+			Raw:     val,
+		}}
+	case "updateBotPrecheckoutQuery":
+		qid, _ := asInt64(val.Fields["query_id"])
+		uid, _ := asInt64(val.Fields["user_id"])
+		return []*middleware.Event{{
+			Kind:    middleware.KindPrecheckout,
+			QueryID: qid,
+			UserID:  uid,
+			Raw:     val,
+		}}
+	}
+	return nil
+}
+
+func parseCommand(text, botUsername string) (string, string) {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "/") {
+		return "", ""
+	}
+	fields := strings.SplitN(text, " ", 2)
+	head := strings.TrimPrefix(fields[0], "/")
+	args := ""
+	if len(fields) == 2 {
+		args = strings.TrimSpace(fields[1])
+	}
+	if at := strings.IndexByte(head, '@'); at >= 0 {
+		target := head[at+1:]
+		if botUsername != "" && !strings.EqualFold(target, botUsername) {
+			return "", ""
+		}
+		head = head[:at]
+	}
+	return strings.ToLower(head), args
+}
+
+func peerID(raw any) int64 {
+	p, ok := raw.(tl.Dynamic)
+	if !ok {
+		return 0
+	}
+	for _, k := range []string{"user_id", "chat_id", "channel_id"} {
+		if v, ok := asInt64(p.Fields[k]); ok && v != 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func asInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int32:
+		return int64(n), true
+	case int:
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func asInt32(v any) (int32, bool) {
+	switch n := v.(type) {
+	case int32:
+		return n, true
+	case int64:
+		return int32(n), true
+	case int:
+		return int32(n), true
+	default:
+		return 0, false
+	}
+}
+
+func randomInt64() int64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return int64(binary.LittleEndian.Uint64(b[:]))
+}
+
+func dcEndpoint(dc int) string {
+	for _, d := range session.ProductionDCs() {
+		if int(d.ID) == dc {
+			return fmt.Sprintf("%s:%d", d.Address, d.Port)
+		}
+	}
+	return "149.154.167.51:443"
+}
