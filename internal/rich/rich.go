@@ -157,7 +157,7 @@ func (m *Message) FallbackHTML(html string) *Message {
 
 func (m *Message) Title(parts ...tl.Dynamic) *Message {
 	m.blocks = append(m.blocks, tl.Dynamic{
-		Name:   "pageBlockTitle",
+		Name:   "pageBlockHeading1",
 		Fields: map[string]any{"text": wrapRichText(parts...)},
 	})
 	return m
@@ -165,7 +165,7 @@ func (m *Message) Title(parts ...tl.Dynamic) *Message {
 
 func (m *Message) Subtitle(parts ...tl.Dynamic) *Message {
 	m.blocks = append(m.blocks, tl.Dynamic{
-		Name:   "pageBlockSubtitle",
+		Name:   "pageBlockHeading3",
 		Fields: map[string]any{"text": wrapRichText(parts...)},
 	})
 	return m
@@ -173,7 +173,7 @@ func (m *Message) Subtitle(parts ...tl.Dynamic) *Message {
 
 func (m *Message) Header(parts ...tl.Dynamic) *Message {
 	m.blocks = append(m.blocks, tl.Dynamic{
-		Name:   "pageBlockHeader",
+		Name:   "pageBlockHeading2",
 		Fields: map[string]any{"text": wrapRichText(parts...)},
 	})
 	return m
@@ -329,6 +329,11 @@ func InputHTML(html string, noAutoLink bool) tl.Dynamic {
 	}
 	fields["flags"] = flags
 	return tl.Dynamic{Name: "inputRichMessageHTML", Fields: fields}
+}
+
+// RawFallbackHTML returns the raw HTML fallback string if configured.
+func (m *Message) RawFallbackHTML() string {
+	return m.fallback
 }
 
 // FallbackText returns the parsed fallback message text + entities (for

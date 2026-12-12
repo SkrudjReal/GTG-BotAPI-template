@@ -35,13 +35,17 @@ Production-ready Go bot template built on [i-execute/GTG](https://github.com/i-e
 - **Ephemeral Messages (10.5)**: `ephemeral.sendMessage`, `ephemeral.editMessage`, `ephemeral.deleteMessage`, `/ephemeral`, and `ephemeral: true` group commands.
 - **Streaming RichMessage Drafts (10.1–10.3)**: `messages.setTyping` + `inputSendMessageRichMessageDraftAction` (`can_stop`, `keep_on_stop`) with `pageBlockThinking`.
 - **Rich Blocks & Keyboards**: `pageBlockTable` (`bordered`/`striped`/`compact`), `textDate`, `textTonAddress`, `textButton` + `richButtonStyle`, `inlineButtonTypeDisabled`, `force_reply`, styled buttons (`primary`/`danger`/`success`).
-- **Widgets, Guest Mode & Guard Bot**: `updateBotWidgetQuery` → `messages.setBotWidgetQueryAnswer`, `updateBotGuestChatQuery` → `messages.setBotGuestChatResult`, `updateBotChatInviteRequester` → `bots.setJoinChatResults`.
+- **Widgets, Guest Mode & Guard Bot**: `updateBotWidgetQuery` → `messages.setBotWidgetQueryAnswer`, full **Guest Mode** (`handlers_guest.go`: `@bot card`, `@bot chat`, `@bot decide`, `@bot help`, `reference_messages` + `/guest`), `updateBotChatInviteRequester` → `bots.setJoinChatResults`.
 - **Bot Settings, Checklists & Stars**: `bots.setBotSettings`, `inputMediaTodo` (`/checklist`), `messages.toggleSuggestedPostApproval`, `updateBotPrecheckoutQuery`.
 - **Group Tracking & Inline Commands**: automatic DB persistence on group join/leave/ban plus `peer_type`-aware inline commands (`@bot card`, `@bot chat`, `@bot help`).
 
+> [!IMPORTANT]
+> To use **Inline Mode** and **Guest Mode**, enable `/setinline` and **Guest Mode** (Bot Settings → Guest Mode) for your bot in **@BotFather** — or set `BOT_AUTO_CONFIGURE_SETTINGS=true` to attempt automatic activation via Bot API 10.5 `bots.setBotSettings`. On startup the bot checks its Telegram user flags and logs a warning if either mode is still disabled.
+
 ## AI module
 
-- **Isolated OAuth `HOME` (`oauth_home.go`, `runner.go`)**: spawns Codex OAuth (`CODEX_HOME`) and AGY OAuth (`HOME/.gemini/antigravity-cli`) in per-chat isolated directories (`0700`/`0600`) with bounded concurrency and streams tokens directly into Telegram RichMessage drafts (`/ai [codex|agy] <prompt>`).
+- **Isolated OAuth `HOME` (`oauth_home.go`, `runner.go`)**: spawns Codex OAuth (`CODEX_HOME`, default `gpt-6-luna` / `medium`) and AGY OAuth (`HOME/.gemini/antigravity-cli`, default `gemini-4-hydrogen-medium` / `medium`) in per-chat isolated directories (`0700`/`0600`) with bounded concurrency and streams tokens directly into Telegram RichMessage drafts (`/ai [codex|agy] <prompt>`).
+- **Dynamic CLI Model Discovery (`models.go`)**: `/models [codex|agy|all] [refresh]` queries live models via `codex app-server` (`model/list` JSON-RPC + `models_cache.json` fallback) and `agy models` with TTL caching.
 - **Calibrated Decisions (`decision.go`)**: unified client for **Luna**, **Jev** (with kill-switch), **Gemini Decision**, and **Laya** (with SSRF guard) featuring TTL cache, semaphore, and circuit-breaker (`/decide <text>` and Guard Bot).
 - **Gemini Embeddings (`embeddings.go`)**: `gemini-embedding-001` (`:embedContent` / `:batchEmbedContents`) + `CosineSimilarity` + bounded `VectorIndex`.
 

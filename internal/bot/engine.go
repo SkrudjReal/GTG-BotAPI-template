@@ -48,10 +48,13 @@ type Engine struct {
 	entities   *entities.Cache
 	dispatch   middleware.HandlerFunc
 
-	mu          sync.RWMutex
-	selfID      int64
-	botUsername string
-	chatMeta    map[int64]chatSummary
+	mu               sync.RWMutex
+	selfID           int64
+	botUsername      string
+	inlineEnabled    bool
+	guestChatEnabled bool
+	guardEnabled     bool
+	chatMeta         map[int64]chatSummary
 }
 
 type chatSummary struct {
@@ -83,6 +86,7 @@ func NewEngine(
 			CodexEffort:     cfg.CodexEffort,
 			AGYBin:          cfg.AGYBin,
 			AGYModel:        cfg.AGYModel,
+			AGYEffort:       cfg.AGYEffort,
 			MaxLiveSessions: cfg.AIMaxLiveSessions,
 			Timeout:         cfg.AITimeout,
 		}),
@@ -132,9 +136,38 @@ func NewEngine(
 	return e
 }
 
-// Run bootstraps or restores the MTProto vault, authorizes the bot, registers
-// scoped bot commands, and processes continuous MTProto updates until ctx ends.
+// Run supervises the MTProto bot session with automatic exponential-backoff
+// reconnection on transient disconnects / EOF until ctx is canceled.
 func (e *Engine) Run(ctx context.Context) error {
+	backoff := time.Second
+	const maxBackoff = 30 * time.Second
+	for {
+		started := time.Now()
+		err := e.runSession(ctx)
+		if ctx.Err() != nil || err == nil || errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if time.Since(started) > 30*time.Second {
+			backoff = time.Second
+		}
+		e.log.Warn("mtproto session interrupted, reconnecting", "backoff", backoff, "err", err)
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-t.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}
+}
+
+func (e *Engine) runSession(ctx context.Context) error {
 	cliCfg, err := e.loadOrBootstrapConfig(ctx)
 	if err != nil {
 		return err
@@ -173,6 +206,25 @@ func (e *Engine) Run(ctx context.Context) error {
 	if err := e.loadSelf(ctx); err != nil {
 		return fmt.Errorf("bot: load self: %w", err)
 	}
+	if e.cfg.AutoConfigureBot {
+		on := true
+		ph := "card <text> · chat · help"
+		if err := e.ConfigureBotSettings(ctx, BotSettingsParams{
+			InlineMode:        &on,
+			InlinePlaceholder: &ph,
+			GuestChat:         &on,
+		}); err != nil {
+			e.log.Warn("bots.setBotSettings auto-configure skipped", "err", err)
+		} else {
+			_ = e.loadSelf(ctx)
+		}
+	}
+	if !e.InlineEnabled() {
+		e.log.Warn("inline mode is DISABLED on this bot — enable /setinline in @BotFather (or set BOT_AUTO_CONFIGURE_SETTINGS=true)")
+	}
+	if !e.GuestChatEnabled() {
+		e.log.Warn("guest mode (Bot API 10.0) is DISABLED on this bot — enable Guest Mode in @BotFather -> Bot Settings (or set BOT_AUTO_CONFIGURE_SETTINGS=true)")
+	}
 	if err := e.saveVaultState(); err != nil {
 		e.log.Warn("vault save failed", "err", err)
 	}
@@ -183,6 +235,8 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.log.Info("mtproto bot online",
 		"bot_id", e.SelfID(),
 		"username", e.BotUsername(),
+		"inline_mode", e.InlineEnabled(),
+		"guest_mode", e.GuestChatEnabled(),
 		"dc", e.cfg.DC,
 		"workers", e.cfg.EventWorkers,
 		"db", e.cfg.DBDriver,
@@ -252,6 +306,18 @@ func (e *Engine) BotUsername() string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.botUsername
+}
+
+func (e *Engine) InlineEnabled() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.inlineEnabled
+}
+
+func (e *Engine) GuestChatEnabled() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.guestChatEnabled
 }
 
 func (e *Engine) loadOrBootstrapConfig(ctx context.Context) (client.Config, error) {
@@ -358,10 +424,16 @@ func (e *Engine) loadSelf(ctx context.Context) error {
 		}
 		id, _ := asInt64(u.Fields["id"])
 		username, _ := u.Fields["username"].(string)
+		_, hasInlinePlaceholder := u.Fields["bot_inline_placeholder"]
+		guestChat, _ := u.Fields["bot_guestchat"].(bool)
+		guardMode, _ := u.Fields["bot_guard"].(bool)
 		if id != 0 {
 			e.mu.Lock()
 			e.selfID = id
 			e.botUsername = username
+			e.inlineEnabled = hasInlinePlaceholder
+			e.guestChatEnabled = guestChat
+			e.guardEnabled = guardMode
 			e.mu.Unlock()
 			return nil
 		}
@@ -414,8 +486,12 @@ func (e *Engine) handleMessage(ctx context.Context, ev *middleware.Event) error 
 		return e.handleChecklistDemo(ctx, ev)
 	case "ai":
 		return e.handleAI(ctx, ev, args)
+	case "models":
+		return e.handleModels(ctx, ev, args)
 	case "decide":
 		return e.handleDecide(ctx, ev, args)
+	case "guest":
+		return e.handleGuestInfo(ctx, ev)
 	default:
 		return nil
 	}
@@ -429,29 +505,24 @@ func (e *Engine) SendRichMessage(ctx context.Context, chatID int64, rm *rich.Mes
 		return fmt.Errorf("bot: unknown peer %d", chatID)
 	}
 	flags := int32(1 << 23) // rich_message
-	fallbackText, fallbackEnts, err := rm.FallbackText()
-	if err != nil {
-		return err
-	}
-	if fallbackText == "" {
-		fallbackText = "GTG RichMessage"
-	}
 	fields := map[string]any{
 		"peer":         peer,
-		"message":      fallbackText,
+		"message":      "",
 		"random_id":    randomInt64(),
 		"rich_message": rm.BuildTL(),
-	}
-	if len(fallbackEnts) > 0 {
-		flags |= 1 << 3
-		fields["entities"] = fallbackEnts
 	}
 	if kb != nil {
 		flags |= 1 << 2
 		fields["reply_markup"] = kb.BuildTL()
 	}
 	fields["flags"] = flags
-	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	_, err := e.managed.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	if err != nil && strings.Contains(err.Error(), "RICH_MESSAGE_") {
+		if fb := rm.RawFallbackHTML(); fb != "" {
+			e.log.Warn("rich message rejected by server, falling back to HTML", "err", err)
+			return e.SendHTML(ctx, chatID, fb, kb)
+		}
+	}
 	return err
 }
 
@@ -489,29 +560,18 @@ func (e *Engine) EditRichMessage(ctx context.Context, chatID int64, msgID int32,
 		return fmt.Errorf("bot: unknown peer %d", chatID)
 	}
 	flags := int32((1 << 11) | (1 << 23))
-	fallbackText, fallbackEnts, err := rm.FallbackText()
-	if err != nil {
-		return err
-	}
-	if fallbackText == "" {
-		fallbackText = "GTG RichMessage"
-	}
 	fields := map[string]any{
 		"peer":         peer,
 		"id":           msgID,
-		"message":      fallbackText,
+		"message":      "",
 		"rich_message": rm.BuildTL(),
-	}
-	if len(fallbackEnts) > 0 {
-		flags |= 1 << 3
-		fields["entities"] = fallbackEnts
 	}
 	if kb != nil {
 		flags |= 1 << 2
 		fields["reply_markup"] = kb.BuildTL()
 	}
 	fields["flags"] = flags
-	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	_, err := e.managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
 	return err
 }
 
@@ -778,10 +838,29 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 		}}
 	case "updateBotGuestChatQuery":
 		qid, _ := asInt64(val.Fields["query_id"])
+		var (
+			uid    int64
+			chatID int64
+			msgID  int32
+			text   string
+		)
+		if msg, ok := val.Fields["message"].(tl.Dynamic); ok {
+			chatID = peerID(msg.Fields["peer_id"])
+			uid = peerID(msg.Fields["from_id"])
+			if uid == 0 {
+				uid = peerID(msg.Fields["guestchat_via_from"])
+			}
+			msgID, _ = asInt32(msg.Fields["id"])
+			text, _ = msg.Fields["message"].(string)
+		}
 		return []*middleware.Event{{
-			Kind:    middleware.KindGuestQuery,
-			QueryID: qid,
-			Raw:     val,
+			Kind:      middleware.KindGuestQuery,
+			QueryID:   qid,
+			UserID:    uid,
+			ChatID:    chatID,
+			MessageID: msgID,
+			Text:      text,
+			Raw:       val,
 		}}
 	case "updateBotChatInviteRequester":
 		qid, _ := asInt64(val.Fields["query_id"])

@@ -17,16 +17,9 @@ func (e *Engine) SendEphemeralRich(ctx context.Context, chatID, receiverUserID i
 		return err
 	}
 	flags := int32(1 << 4) // rich_message
-	text, ents, err := rm.FallbackText()
-	if err != nil {
-		return err
-	}
-	if text == "" {
-		text = "Ephemeral message"
-	}
 	fields := map[string]any{
 		"receiver_id":  receiver,
-		"message":      text,
+		"message":      "",
 		"rich_message": rm.BuildTL(),
 		"random_id":    randomInt64(),
 	}
@@ -37,10 +30,6 @@ func (e *Engine) SendEphemeralRich(ctx context.Context, chatID, receiverUserID i
 	if queryID != 0 {
 		flags |= 1 << 0
 		fields["query_id"] = queryID
-	}
-	if len(ents) > 0 {
-		flags |= 1 << 1
-		fields["entities"] = ents
 	}
 	if kb != nil {
 		flags |= 1 << 3
@@ -58,26 +47,15 @@ func (e *Engine) EditEphemeralRich(ctx context.Context, chatID, receiverUserID i
 		return err
 	}
 	flags := int32((1 << 0) | (1 << 4))
-	text, ents, err := rm.FallbackText()
-	if err != nil {
-		return err
-	}
-	if text == "" {
-		text = "Ephemeral message"
-	}
 	fields := map[string]any{
 		"receiver_id":  receiver,
 		"id":           msgID,
-		"message":      text,
+		"message":      "",
 		"rich_message": rm.BuildTL(),
 	}
 	if peer, ok := e.entities.PeerByID(chatID); ok && chatID != 0 {
 		flags |= 1 << 7
 		fields["peer"] = peer
-	}
-	if len(ents) > 0 {
-		flags |= 1 << 1
-		fields["entities"] = ents
 	}
 	if kb != nil {
 		flags |= 1 << 2

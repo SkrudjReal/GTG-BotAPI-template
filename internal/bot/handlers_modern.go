@@ -7,7 +7,6 @@ import (
 
 	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
 	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -156,35 +155,6 @@ func (e *Engine) ToggleSuggestedPostApproval(ctx context.Context, chatID int64, 
 	}
 	fields["flags"] = flags
 	_, err := e.managed.Call(ctx, tl.Dynamic{Name: "messages.toggleSuggestedPostApproval", Fields: fields})
-	return err
-}
-
-// handleGuestQuery answers Bot API 10.0 Guest Mode queries (updateBotGuestChatQuery#cdd4093d).
-func (e *Engine) handleGuestQuery(ctx context.Context, ev *middleware.Event) error {
-	rm := rich.NewMessage().
-		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" Guest Mode Reply")).
-		Paragraph(rich.Plain("Answered without joining the chat (Bot API 10.0 Guest Mode)."))
-
-	_, err := e.managed.Call(ctx, tl.Dynamic{
-		Name: "messages.setBotGuestChatResult",
-		Fields: map[string]any{
-			"query_id": ev.QueryID,
-			"result": tl.Dynamic{
-				Name: "inputBotInlineResult",
-				Fields: map[string]any{
-					"flags":       int32((1 << 1) | (1 << 2)),
-					"id":          fmt.Sprintf("guest-%d", ev.QueryID),
-					"type":        "article",
-					"title":       "Guest Reply",
-					"description": "GTG Bot API 10.0 Guest Mode",
-					"send_message": tl.Dynamic{
-						Name:   "inputBotInlineMessageRichMessage",
-						Fields: map[string]any{"flags": int32(0), "rich_message": rm.BuildTL()},
-					},
-				},
-			},
-		},
-	})
 	return err
 }
 

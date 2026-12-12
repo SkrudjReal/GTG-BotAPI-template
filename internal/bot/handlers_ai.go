@@ -99,3 +99,56 @@ func (e *Engine) handleDecide(ctx context.Context, ev *middleware.Event, text st
 
 	return e.SendRichMessage(ctx, ev.ChatID, rm, nil)
 }
+
+// handleModels (/models [codex|agy|all] [refresh]) discovers live models from
+// Codex CLI (app-server / models_cache.json) and Antigravity CLI (`agy models`).
+func (e *Engine) handleModels(ctx context.Context, ev *middleware.Event, args string) error {
+	if e.aiRunner == nil {
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" AI runner is disabled.", nil)
+	}
+	provider := "all"
+	refresh := false
+	for _, tok := range strings.Fields(strings.ToLower(args)) {
+		switch tok {
+		case "codex", "agy", "all":
+			provider = tok
+		case "refresh", "reload":
+			refresh = true
+		}
+	}
+
+	models, err := e.aiRunner.ListModels(ctx, provider, refresh)
+	if err != nil {
+		return e.SendHTML(ctx, ev.ChatID, fmt.Sprintf("%s Model discovery failed: <code>%s</code>", rich.DefaultIcons.Warning.HTML(), err.Error()), nil)
+	}
+
+	rows := [][]rich.TableCell{
+		{
+			{Text: rich.Bold(rich.Plain("Provider")), Header: true},
+			{Text: rich.Bold(rich.Plain("Model ID")), Header: true},
+		},
+	}
+	limit := len(models)
+	if limit > 20 {
+		limit = 20
+	}
+	for _, m := range models[:limit] {
+		rows = append(rows, []rich.TableCell{
+			{Text: rich.Plain(m.Provider)},
+			{Text: rich.Code(rich.Plain(m.ID))},
+		})
+	}
+
+	rm := rich.NewMessage().
+		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" Available CLI Models")).
+		Paragraph(
+			rich.Plain("Defaults (medium): Codex="),
+			rich.Code(rich.Plain(e.aiRunner.DefaultCodexModel())),
+			rich.Plain(" · AGY="),
+			rich.Code(rich.Plain(e.aiRunner.DefaultAGYModel())),
+		).
+		Table(fmt.Sprintf("Models (%d)", len(models)), true, true, true, rows).
+		FallbackHTML(fmt.Sprintf("%s Discovered <b>%d</b> CLI models (Codex=<code>%s</code>, AGY=<code>%s</code>)",
+			rich.DefaultIcons.Sparkle.HTML(), len(models), e.aiRunner.DefaultCodexModel(), e.aiRunner.DefaultAGYModel()))
+	return e.SendRichMessage(ctx, ev.ChatID, rm, nil)
+}

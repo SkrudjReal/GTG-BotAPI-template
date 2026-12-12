@@ -89,9 +89,12 @@ func (e *Engine) inlineRichCard(id, title, body, peerType string) tl.Dynamic {
 		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" "+scopeLabel)).
 		Paragraph(rich.Plain(body))
 
+	// Note: Telegram rejects keyboardButtonWebView inside inline result reply_markup
+	// (RPC 400 BUTTON_TYPE_INVALID). Mini App launch for inline queries is attached
+	// via switch_webview in messages.setInlineBotResults above; inside the card use URLButton.
 	kb := rich.NewKeyboard().
 		Row(
-			rich.WebAppButton("Open Mini App", e.cfg.WebAppPublicURL, rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
+			rich.URLButton("Open Bot", fmt.Sprintf("https://t.me/%s?start=inline", e.BotUsername()), rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
 			rich.SwitchInlineButton("Send Another", "card ", true, nil, rich.StyleDefault, rich.DefaultIcons.Search.ID),
 		)
 
