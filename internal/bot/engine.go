@@ -54,6 +54,7 @@ type Engine struct {
 	inlineEnabled    bool
 	guestChatEnabled bool
 	guardEnabled     bool
+	bootstrapped     bool
 	chatMeta         map[int64]chatSummary
 }
 
@@ -150,8 +151,12 @@ func (e *Engine) Run(ctx context.Context) error {
 		if time.Since(started) > 30*time.Second {
 			backoff = time.Second
 		}
-		e.log.Warn("mtproto session interrupted, reconnecting", "backoff", backoff, "err", err)
-		t := time.NewTimer(backoff)
+		wait := backoff
+		if fw := parseFloodWait(err); fw > wait {
+			wait = fw
+		}
+		e.log.Warn("mtproto session interrupted, reconnecting", "backoff", wait, "err", err)
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -199,37 +204,48 @@ func (e *Engine) runSession(ctx context.Context) error {
 		_ = managed.Close()
 	}()
 
-	if _, err := managed.AuthorizeBot(ctx, []byte(e.cfg.BotToken)); err != nil {
-		return fmt.Errorf("bot: auth.importBotAuthorization: %w", err)
-	}
-
+	// Reuse an already-authorized vault session without calling auth.importBotAuthorization
+	// again (prevents RPC 420 FLOOD_WAIT on restarts/reconnects).
 	if err := e.loadSelf(ctx); err != nil {
-		return fmt.Errorf("bot: load self: %w", err)
-	}
-	if e.cfg.AutoConfigureBot {
-		on := true
-		ph := "card <text> · chat · help"
-		if err := e.ConfigureBotSettings(ctx, BotSettingsParams{
-			InlineMode:        &on,
-			InlinePlaceholder: &ph,
-			GuestChat:         &on,
-		}); err != nil {
-			e.log.Warn("bots.setBotSettings auto-configure skipped", "err", err)
-		} else {
-			_ = e.loadSelf(ctx)
+		if _, authErr := managed.AuthorizeBot(ctx, []byte(e.cfg.BotToken)); authErr != nil {
+			return fmt.Errorf("bot: auth.importBotAuthorization: %w", authErr)
+		}
+		if err := e.loadSelf(ctx); err != nil {
+			return fmt.Errorf("bot: load self: %w", err)
 		}
 	}
-	if !e.InlineEnabled() {
-		e.log.Warn("inline mode is DISABLED on this bot — enable /setinline in @BotFather (or set BOT_AUTO_CONFIGURE_SETTINGS=true)")
-	}
-	if !e.GuestChatEnabled() {
-		e.log.Warn("guest mode (Bot API 10.0) is DISABLED on this bot — enable Guest Mode in @BotFather -> Bot Settings (or set BOT_AUTO_CONFIGURE_SETTINGS=true)")
+	e.mu.RLock()
+	alreadyBootstrapped := e.bootstrapped
+	e.mu.RUnlock()
+	if !alreadyBootstrapped {
+		if e.cfg.AutoConfigureBot {
+			on := true
+			ph := "card <text> · chat · help"
+			if err := e.ConfigureBotSettings(ctx, BotSettingsParams{
+				InlineMode:        &on,
+				InlinePlaceholder: &ph,
+				GuestChat:         &on,
+			}); err != nil {
+				e.log.Warn("bots.setBotSettings auto-configure skipped", "err", err)
+			} else {
+				_ = e.loadSelf(ctx)
+			}
+		}
+		if !e.InlineEnabled() {
+			e.log.Warn("inline mode is DISABLED on this bot — enable /setinline in @BotFather (or set BOT_AUTO_CONFIGURE_SETTINGS=true)")
+		}
+		if !e.GuestChatEnabled() {
+			e.log.Warn("guest mode (Bot API 10.0) is DISABLED on this bot — enable Guest Mode in @BotFather -> Bot Settings (or set BOT_AUTO_CONFIGURE_SETTINGS=true)")
+		}
+		if err := e.RegisterCommands(ctx); err != nil {
+			e.log.Warn("setBotCommands failed", "err", err)
+		}
+		e.mu.Lock()
+		e.bootstrapped = true
+		e.mu.Unlock()
 	}
 	if err := e.saveVaultState(); err != nil {
 		e.log.Warn("vault save failed", "err", err)
-	}
-	if err := e.RegisterCommands(ctx); err != nil {
-		e.log.Warn("setBotCommands failed", "err", err)
 	}
 
 	e.log.Info("mtproto bot online",
@@ -266,7 +282,17 @@ func (e *Engine) runSession(ctx context.Context) error {
 		}()
 	}
 
-	err = managed.RunUpdates(ctx, func(uCtx context.Context, res *client.ObjectResult) error {
+	// Keep MTProto TCP connection alive across Telegram's ~90s idle timeout.
+	sessCtx, cancelSess := context.WithCancel(ctx)
+	defer cancelSess()
+	go func() {
+		if kaErr := managed.KeepAlive(sessCtx, 40*time.Second); kaErr != nil && sessCtx.Err() == nil {
+			e.log.Warn("mtproto keepalive stopped", "err", kaErr)
+			cancelSess()
+		}
+	}()
+
+	err = managed.RunUpdates(sessCtx, func(uCtx context.Context, res *client.ObjectResult) error {
 		if res == nil || res.Object() == nil {
 			return nil
 		}
@@ -950,6 +976,27 @@ func randomInt64() int64 {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return int64(binary.LittleEndian.Uint64(b[:]))
+}
+
+func parseFloodWait(err error) time.Duration {
+	if err == nil {
+		return 0
+	}
+	msg := err.Error()
+	const prefix = "FLOOD_WAIT_"
+	idx := strings.Index(msg, prefix)
+	if idx < 0 {
+		return 0
+	}
+	s := msg[idx+len(prefix):]
+	n := 0
+	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		n = n*10 + int(s[i]-'0')
+	}
+	if n <= 0 {
+		return 0
+	}
+	return time.Duration(n+1) * time.Second
 }
 
 func dcEndpoint(dc int) string {
