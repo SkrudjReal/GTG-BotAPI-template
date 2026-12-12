@@ -13,6 +13,16 @@ func (e *Engine) handleCallback(ctx context.Context, ev *middleware.Event) error
 	case "menu:start":
 		rm, kb := e.buildStartView(ctx, "")
 		_ = e.AnswerCallback(ctx, ev.QueryID, "", false)
+		if e.cfg.StartPreviewURL != "" {
+			opt := WebPreviewOptions{
+				URL:        e.cfg.StartPreviewURL,
+				AboveText:  e.cfg.StartPreviewAbove,
+				SmallMedia: e.cfg.StartPreviewSmall,
+			}
+			if err := e.EditHTMLWithPreview(ctx, ev.ChatID, ev.MessageID, rm.RawFallbackHTML(), opt, kb); err == nil {
+				return nil
+			}
+		}
 		return e.EditRichMessage(ctx, ev.ChatID, ev.MessageID, rm, kb)
 
 	case "menu:help":

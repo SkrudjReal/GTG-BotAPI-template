@@ -580,6 +580,109 @@ func (e *Engine) SendHTML(ctx context.Context, chatID int64, htmlText string, kb
 	return err
 }
 
+// WebPreviewOptions configures an MTProto link-preview media attachment
+// (inputMediaWebPage#c21b8849 + invert_media for preview-above-text).
+type WebPreviewOptions struct {
+	URL        string
+	AboveText  bool // invert_media:flags.16?true (show preview above message text)
+	SmallMedia bool // force_small_media:flags.1?true
+	LargeMedia bool // force_large_media:flags.0?true
+}
+
+func buildWebPageMedia(opt WebPreviewOptions) tl.Dynamic {
+	flags := int32(1 << 2) // optional:true (do not fail hard if preview fetch lags)
+	fields := map[string]any{
+		"optional": true,
+		"url":      opt.URL,
+	}
+	if opt.SmallMedia {
+		flags |= 1 << 1
+		fields["force_small_media"] = true
+	} else if opt.LargeMedia {
+		flags |= 1 << 0
+		fields["force_large_media"] = true
+	}
+	fields["flags"] = flags
+	return tl.Dynamic{Name: "inputMediaWebPage", Fields: fields}
+}
+
+// SendHTMLWithPreview sends an HTML + Premium Emoji message with an attached
+// web-page preview (without requiring the raw URL inside the message body),
+// supporting preview-above-text (invert_media) and compact small preview (force_small_media).
+func (e *Engine) SendHTMLWithPreview(ctx context.Context, chatID int64, htmlText string, opt WebPreviewOptions, kb *rich.Keyboard) error {
+	if strings.TrimSpace(opt.URL) == "" {
+		return e.SendHTML(ctx, chatID, htmlText, kb)
+	}
+	peer, ok := e.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("bot: unknown peer %d", chatID)
+	}
+	text, ents, err := rich.ParseHTML(htmlText)
+	if err != nil {
+		return err
+	}
+	flags := int32(0)
+	fields := map[string]any{
+		"peer":      peer,
+		"media":     buildWebPageMedia(opt),
+		"message":   text,
+		"random_id": randomInt64(),
+	}
+	if opt.AboveText {
+		flags |= 1 << 16 // invert_media
+		fields["invert_media"] = true
+	}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	if kb != nil {
+		flags |= 1 << 2
+		fields["reply_markup"] = kb.BuildTL()
+	}
+	fields["flags"] = flags
+	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.sendMedia", Fields: fields})
+	return err
+}
+
+// EditHTMLWithPreview edits an existing message to display an HTML + Premium Emoji
+// body with a web-page preview (above text / small media).
+func (e *Engine) EditHTMLWithPreview(ctx context.Context, chatID int64, msgID int32, htmlText string, opt WebPreviewOptions, kb *rich.Keyboard) error {
+	peer, ok := e.entities.PeerByID(chatID)
+	if !ok {
+		return fmt.Errorf("bot: unknown peer %d", chatID)
+	}
+	text, ents, err := rich.ParseHTML(htmlText)
+	if err != nil {
+		return err
+	}
+	flags := int32(1 << 11) // message
+	fields := map[string]any{
+		"peer":    peer,
+		"id":      msgID,
+		"message": text,
+	}
+	if strings.TrimSpace(opt.URL) != "" {
+		flags |= 1 << 14 // media
+		fields["media"] = buildWebPageMedia(opt)
+		if opt.AboveText {
+			flags |= 1 << 16 // invert_media
+			fields["invert_media"] = true
+		}
+	}
+	if len(ents) > 0 {
+		flags |= 1 << 3
+		fields["entities"] = ents
+	}
+	if kb != nil {
+		flags |= 1 << 2
+		fields["reply_markup"] = kb.BuildTL()
+	}
+	fields["flags"] = flags
+	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
+	return err
+}
+
 func (e *Engine) EditRichMessage(ctx context.Context, chatID int64, msgID int32, rm *rich.Message, kb *rich.Keyboard) error {
 	peer, ok := e.entities.PeerByID(chatID)
 	if !ok {

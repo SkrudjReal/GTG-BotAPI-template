@@ -24,6 +24,16 @@ func (e *Engine) handleStart(ctx context.Context, ev *middleware.Event, payload 
 	})
 
 	rm, kb := e.buildStartView(ctx, payload)
+	if e.cfg.StartPreviewURL != "" {
+		opt := WebPreviewOptions{
+			URL:        e.cfg.StartPreviewURL,
+			AboveText:  e.cfg.StartPreviewAbove,
+			SmallMedia: e.cfg.StartPreviewSmall,
+		}
+		if err := e.SendHTMLWithPreview(ctx, ev.ChatID, rm.RawFallbackHTML(), opt, kb); err == nil {
+			return nil
+		}
+	}
 	return e.SendRichMessage(ctx, ev.ChatID, rm, kb)
 }
 
@@ -75,12 +85,19 @@ func (e *Engine) buildStartView(ctx context.Context, startParam string) (*rich.M
 			rich.Plain(" in any chat to send a RichMessage inline card, or add this bot to a group to auto-register it in the database."),
 		).
 		FallbackHTML(fmt.Sprintf(
-			"%s <b>Welcome to GTG Bot Template</b>\n\n%s Native MTProto 2.0 bot with <b>Premium Emoji</b>, <b>RichMessage</b>, <b>Mini App</b>, and <b>Throttling</b>.\n\n%s Users: <b>%d</b> · Active groups: <b>%d</b>",
+			"%s <b>Welcome to GTG Bot Template</b>\n<i>%s</i>\n\n"+
+				"%s Powered by <b>GTG MTProto 2.0</b> with <b>Premium Emoji</b>, <b>Layer 236 RichMessage</b>, <b>Throttling</b>, <b>Mini App</b> &amp; <b>Isolated AI OAuth</b>.\n\n"+
+				"%s Registered users: <b>%d</b>\n"+
+				"%s Tracked active groups: <b>%d</b>\n"+
+				"%s Stack: <code>db=%s · cache=%s · broker=%s</code>\n\n"+
+				"<blockquote expandable>Type <code>@%s card Hello</code> in any chat for inline/guest cards, or try <code>/help</code>, <code>/models</code>, <code>/ai</code>.</blockquote>",
 			rich.DefaultIcons.Sparkle.HTML(),
+			subtitle,
 			rich.DefaultIcons.Rocket.HTML(),
-			rich.DefaultIcons.Group.HTML(),
-			stats.Users,
-			stats.ActiveChats,
+			rich.DefaultIcons.Check.HTML(), stats.Users,
+			rich.DefaultIcons.Group.HTML(), stats.ActiveChats,
+			rich.DefaultIcons.Shield.HTML(), e.cfg.DBDriver, e.cfg.CacheDriver, e.cfg.BrokerDriver,
+			e.BotUsername(),
 		))
 
 	kb := rich.NewKeyboard().

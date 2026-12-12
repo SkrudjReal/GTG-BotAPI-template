@@ -250,6 +250,25 @@ func TestLayer236RichMessageAndStyledKeyboardEncode(t *testing.T) {
 				"random_id": int64(606),
 			},
 		},
+		{
+			Name: "messages.sendMedia",
+			Fields: map[string]any{
+				"flags":        int32(1 << 16),
+				"invert_media": true,
+				"peer":         tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
+				"media": tl.Dynamic{
+					Name: "inputMediaWebPage",
+					Fields: map[string]any{
+						"flags":             int32((1 << 1) | (1 << 2)),
+						"force_small_media": true,
+						"optional":          true,
+						"url":               "https://i.pinimg.com/736x/37/4e/03/374e03a9ba74935426ca36d9eeda49d4.jpg",
+					},
+				},
+				"message":   "Preview above text",
+				"random_id": int64(707),
+			},
+		},
 	}
 	for _, r := range modernReqs {
 		if _, err := codec.Encode(r); err != nil {

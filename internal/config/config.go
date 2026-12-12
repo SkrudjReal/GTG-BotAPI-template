@@ -53,12 +53,15 @@ type Config struct {
 	KafkaClientID string
 
 	// Mini App (Telegram WebApp) + Observability HTTP server
-	HTTPAddr         string
-	WebAppPublicURL  string
-	WebAppInitMaxAge time.Duration
-	EventQueueSize   int
-	EventWorkers     int
-	ShutdownBudget   time.Duration
+	HTTPAddr          string
+	WebAppPublicURL   string
+	WebAppInitMaxAge  time.Duration
+	StartPreviewURL   string
+	StartPreviewAbove bool
+	StartPreviewSmall bool
+	EventQueueSize    int
+	EventWorkers      int
+	ShutdownBudget    time.Duration
 
 	// AI module (isolated OAuth HOME for Codex/AGY + Decisions + Gemini Embeddings)
 	AIHomesDir         string
@@ -121,6 +124,9 @@ func Load() (Config, error) {
 		HTTPAddr:           envStr("HTTP_ADDR", ":8080"),
 		WebAppPublicURL:    envStr("WEBAPP_PUBLIC_URL", "https://example.com/webapp"),
 		WebAppInitMaxAge:   envDuration("WEBAPP_INIT_MAX_AGE", 24*time.Hour),
+		StartPreviewURL:    envStr("START_PREVIEW_URL", "https://i.pinimg.com/736x/37/4e/03/374e03a9ba74935426ca36d9eeda49d4.jpg"),
+		StartPreviewAbove:  envBool("START_PREVIEW_ABOVE_TEXT", true),
+		StartPreviewSmall:  envBool("START_PREVIEW_SMALL", true),
 		EventQueueSize:     envInt("EVENT_QUEUE_SIZE", 4096),
 		EventWorkers:       envInt("EVENT_WORKERS", runtime.GOMAXPROCS(0)*4),
 		ShutdownBudget:     envDuration("SHUTDOWN_BUDGET", 9*time.Second),
