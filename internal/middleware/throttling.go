@@ -44,7 +44,7 @@ func Throttle(opts ThrottleOptions) Middleware {
 			b = append(b, ':')
 			b = strconv.AppendInt(b, ev.UserID, 10)
 
-			allowed, _, retryAfter, err := opts.Store.AllowRate(ctx, string(b), opts.Burst, opts.Window)
+			allowed, _, retryAfter, err := cache.AllowRateBytes(ctx, opts.Store, b, opts.Burst, opts.Window)
 			if err != nil {
 				if opts.Logger != nil {
 					opts.Logger.Warn("throttle store error, failing open", "err", err)

@@ -19,10 +19,11 @@ type rateBucket struct {
 }
 
 type shard struct {
-	mu    sync.Mutex
-	items map[string]entry
-	rates map[string]rateBucket
-	_     [40]byte // pad to avoid cache-line false sharing across CPU cores
+	mu         sync.Mutex
+	items      map[string]entry
+	rates      map[string]*rateBucket
+	nextExpiry int64
+	_          [32]byte // pad to avoid cache-line false sharing across CPU cores
 }
 
 // MemoryStore is a 64-shard, lock-partitioned, bounded in-memory cache and TTL
@@ -43,12 +44,12 @@ func NewMemory(maxSize int) *MemoryStore {
 	m := &MemoryStore{maxPerShard: per}
 	for i := range m.shards {
 		m.shards[i].items = make(map[string]entry)
-		m.shards[i].rates = make(map[string]rateBucket)
+		m.shards[i].rates = make(map[string]*rateBucket)
 	}
 	return m
 }
 
-func shardIndex(key string) uint64 {
+func shardIndex[K string | []byte](key K) uint64 {
 	var h uint64 = 14695981039346656037
 	for i := 0; i < len(key); i++ {
 		h ^= uint64(key[i])
@@ -58,49 +59,61 @@ func shardIndex(key string) uint64 {
 }
 
 func (m *MemoryStore) AllowRate(_ context.Context, key string, limit int, window time.Duration) (bool, int, time.Duration, error) {
+	return m.allowRate([]byte(key), limit, window)
+}
+
+// AllowRateBytes accepts a temporary formatted key. Only new in-memory
+// entries need to retain a copy. Other stores use their normal string API.
+func AllowRateBytes(ctx context.Context, store Store, key []byte, limit int, window time.Duration) (bool, int, time.Duration, error) {
+	if m, ok := store.(*MemoryStore); ok {
+		return m.allowRate(key, limit, window)
+	}
+	return store.AllowRate(ctx, string(key), limit, window)
+}
+
+func (m *MemoryStore) allowRate(key []byte, limit int, window time.Duration) (bool, int, time.Duration, error) {
 	if limit <= 0 || window <= 0 {
 		return true, 0, 0, nil
 	}
 	now := time.Now().UnixNano()
-	winNS := window.Nanoseconds()
 	s := &m.shards[shardIndex(key)]
-
 	s.mu.Lock()
-	if len(s.rates) >= m.maxPerShard {
-		for k, b := range s.rates {
-			if now >= b.expiresAt {
-				delete(s.rates, k)
-			}
-		}
-		if len(s.rates) >= m.maxPerShard {
-			// Evict oldest half via bounded sweep instead of wiping active burst limits.
-			evict := len(s.rates) / 2
-			for k := range s.rates {
-				delete(s.rates, k)
-				evict--
-				if evict <= 0 {
-					break
+	defer s.mu.Unlock()
+	b, ok := s.rates[string(key)]
+	if !ok || now >= b.expiresAt {
+		// Never erase active windows to admit a new key. At capacity,
+		// scan only when at least one window could have expired.
+		if !ok && len(s.rates) >= m.maxPerShard {
+			if now >= s.nextExpiry {
+				s.nextExpiry = 0
+				for k, v := range s.rates {
+					if now >= v.expiresAt {
+						delete(s.rates, k)
+					} else if s.nextExpiry == 0 || v.expiresAt < s.nextExpiry {
+						s.nextExpiry = v.expiresAt
+					}
 				}
 			}
+			if len(s.rates) >= m.maxPerShard {
+				return false, 0, time.Duration(s.nextExpiry - now), nil
+			}
 		}
-	}
-
-	b, ok := s.rates[key]
-	if !ok || now >= b.expiresAt {
-		s.rates[key] = rateBucket{count: 1, expiresAt: now + winNS}
-		s.mu.Unlock()
+		until := now + window.Nanoseconds()
+		if s.nextExpiry == 0 || until < s.nextExpiry {
+			s.nextExpiry = until
+		}
+		if !ok {
+			b = new(rateBucket)
+			s.rates[string(key)] = b
+		}
+		*b = rateBucket{count: 1, expiresAt: until}
 		return true, limit - 1, 0, nil
 	}
 	if b.count >= limit {
-		rem := time.Duration(b.expiresAt - now)
-		s.mu.Unlock()
-		return false, 0, rem, nil
+		return false, 0, time.Duration(b.expiresAt - now), nil
 	}
 	b.count++
-	s.rates[key] = b
-	left := limit - b.count
-	s.mu.Unlock()
-	return true, left, 0, nil
+	return true, limit - b.count, 0, nil
 }
 
 func (m *MemoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
@@ -113,27 +126,38 @@ func (m *MemoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
 		s.mu.Unlock()
 		return nil, false, nil
 	}
-	cp := append([]byte(nil), it.data...)
 	s.mu.Unlock()
-	return cp, true, nil
+	// Stored slices are immutable. Copy without holding the shard lock.
+	return append([]byte(nil), it.data...), true, nil
 }
 
 func (m *MemoryStore) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	data := append([]byte(nil), value...)
+	s := &m.shards[shardIndex(key)]
+	s.mu.Lock()
 	now := time.Now().UnixNano()
 	var exp int64
 	if ttl > 0 {
 		exp = now + ttl.Nanoseconds()
 	}
-	s := &m.shards[shardIndex(key)]
-	s.mu.Lock()
 	if len(s.items) >= m.maxPerShard {
-		for k, it := range s.items {
-			if it.expiresAt != 0 && now >= it.expiresAt {
-				delete(s.items, k)
+		if _, exists := s.items[key]; !exists {
+			// Prefer expired entries. When all are active, evict one
+			// cache item rather than allowing permanent unbounded growth.
+			for k, it := range s.items {
+				if it.expiresAt != 0 && now >= it.expiresAt {
+					delete(s.items, k)
+				}
+			}
+			if len(s.items) >= m.maxPerShard {
+				for k := range s.items {
+					delete(s.items, k)
+					break
+				}
 			}
 		}
 	}
-	s.items[key] = entry{data: append([]byte(nil), value...), expiresAt: exp}
+	s.items[key] = entry{data: data, expiresAt: exp}
 	s.mu.Unlock()
 	return nil
 }
