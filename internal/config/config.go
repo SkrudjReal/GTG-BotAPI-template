@@ -17,16 +17,18 @@ type Config struct {
 	LogJSON bool
 
 	// Telegram MTProto credentials
-	BotToken  string
-	APIID     int
-	APIHash   string
-	VaultPath string
-	VaultKey  string
-	DC        int
-	TestDC    bool
-	ProxyAddr string
-	ProxySec  string
-	AdminIDs  map[int64]struct{}
+	BotToken       string
+	APIID          int
+	APIHash        string
+	VaultPath      string
+	VaultKey       string
+	DC             int
+	TestDC         bool
+	ProxyAddr      string
+	ProxySec       string
+	SchemaMode     string // track | offline | pinned
+	SchemaCacheDir string
+	AdminIDs       map[int64]struct{}
 
 	// Throttling defaults (Latand / aiogram-style)
 	ThrottleWindow    time.Duration
@@ -110,6 +112,8 @@ func Load() (Config, error) {
 		TestDC:             envBool("TG_TEST_DC", false),
 		ProxyAddr:          strings.TrimSpace(os.Getenv("TG_MTPROXY_ADDR")),
 		ProxySec:           strings.TrimSpace(os.Getenv("TG_MTPROXY_SECRET")),
+		SchemaMode:         strings.ToLower(envStr("TG_SCHEMA_MODE", "track")),
+		SchemaCacheDir:     envStr("TG_SCHEMA_CACHE_DIR", "./data/schema"),
 		AdminIDs:           parseIDSet(os.Getenv("BOT_ADMIN_IDS")),
 		ThrottleWindow:     envDuration("THROTTLE_WINDOW", 1500*time.Millisecond),
 		ThrottleBurst:      envInt("THROTTLE_BURST", 3),

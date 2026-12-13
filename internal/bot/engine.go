@@ -25,6 +25,7 @@ import (
 	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/entities"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/session"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
@@ -35,18 +36,19 @@ const maxChatMeta = 65536
 // Engine wraps a GTG MTProto Managed client, entity cache, middleware pipeline,
 // and command/inline/callback/group handlers.
 type Engine struct {
-	cfg        config.Config
-	log        *slog.Logger
-	repo       domain.Repository
-	cache      cache.Store
-	broker     broker.Publisher
-	metrics    *observability.Metrics
-	aiRunner   *ai.AgentRunner
-	decider    *ai.DecisionClient
-	embeddings *ai.GeminiEmbeddings
-	managed    *client.Managed
-	entities   *entities.Cache
-	dispatch   middleware.HandlerFunc
+	cfg          config.Config
+	log          *slog.Logger
+	repo         domain.Repository
+	cache        cache.Store
+	broker       broker.Publisher
+	metrics      *observability.Metrics
+	aiRunner     *ai.AgentRunner
+	decider      *ai.DecisionClient
+	embeddings   *ai.GeminiEmbeddings
+	managed      *client.Managed
+	schemaLoader *schema.Loader
+	entities     *entities.Cache
+	dispatch     middleware.HandlerFunc
 
 	mu               sync.RWMutex
 	selfID           int64
@@ -111,6 +113,7 @@ func NewEngine(
 			Model:      cfg.GeminiEmbedModel,
 			Dimensions: cfg.GeminiEmbedDim,
 		}),
+		schemaLoader: buildSchemaLoader(cfg.SchemaMode, cfg.SchemaCacheDir, log),
 		entities:     entities.New(),
 		chatMeta:     make(map[int64]chatSummary),
 		joinWelcomed: make(map[int64]time.Time),
@@ -184,6 +187,7 @@ func (e *Engine) runSession(ctx context.Context) error {
 		return err
 	}
 	cliCfg.UpdateBuffer = 4096
+	cliCfg.SchemaLoader = e.schemaLoader
 	if e.cfg.ProxyAddr != "" && e.cfg.ProxySec != "" {
 		secretBytes, err := hex.DecodeString(e.cfg.ProxySec)
 		if err != nil {
@@ -265,6 +269,8 @@ func (e *Engine) runSession(ctx context.Context) error {
 	e.log.Info("mtproto bot online",
 		"bot_id", e.SelfID(),
 		"username", e.BotUsername(),
+		"layer", managed.ActiveLayer(),
+		"schema_mode", e.cfg.SchemaMode,
 		"inline_mode", e.InlineEnabled(),
 		"guest_mode", e.GuestChatEnabled(),
 		"dc", e.cfg.DC,
@@ -1136,6 +1142,31 @@ func asInt32(v any) (int32, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func buildSchemaLoader(modeStr, cacheDir string, log *slog.Logger) *schema.Loader {
+	mode, err := schema.ParseMode(modeStr)
+	if err != nil {
+		log.Warn("invalid TG_SCHEMA_MODE, falling back to track", "mode", modeStr, "err", err)
+		mode = schema.ModeTrack
+	}
+	var store *schema.DesktopStore
+	if mode != schema.ModePinned {
+		if cacheDir == "" {
+			cacheDir = "./data/schema"
+		}
+		store, err = schema.NewDesktop(schema.DesktopOptions{Dir: cacheDir})
+		if err != nil {
+			log.Warn("schema cache init failed, falling back to pinned builtin layer", "dir", cacheDir, "err", err)
+			mode = schema.ModePinned
+		}
+	}
+	loader, err := schema.NewLoader(schema.LoaderOptions{Mode: mode, Store: store})
+	if err != nil {
+		log.Warn("schema loader init failed, using builtin layer", "err", err)
+		return nil
+	}
+	return loader
 }
 
 func randomInt64() int64 {

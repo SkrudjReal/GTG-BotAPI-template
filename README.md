@@ -23,7 +23,7 @@ Production-ready Go bot template built on [i-execute/GTG](https://github.com/i-e
 
 | | Package | Purpose |
 | :--- | :--- | :--- |
-| ✦ Engine | `internal/bot` | MTProto 2.0 vault bootstrap, DC migration, KeepAlive, zero-Dynamic `tlpack.Object` fast-filter, MTProto profile/avatar sync |
+| ✦ Engine | `internal/bot` | MTProto 2.0 vault bootstrap, dynamic `SchemaLoader` (`track`/`offline`/`pinned` + daily cron), DC migration, KeepAlive, zero-Dynamic `tlpack.Object` fast-filter, profile/avatar sync |
 | ✧ Rich UI | `internal/rich`, `cmd/emoji-pick` | Minimalist white `tgiosicons` theme, embedded 1,748-emoji semantic catalog (`PickWhite`/`PickSemantic`), restrained button accents, Layer 236 `InputRichMessage` |
 | ◇ i18n | `internal/i18n` | Automatic Telegram `lang_code` detection (`en`, `ru`, `uk`, `es`, `de`, `fr`) + global per-user inline `/lang` selector |
 | ◇ Middleware | `internal/middleware` | Default throttling (Memory / Redis), 4096-stripe per-user serializer, admin bypass, panic recovery |
