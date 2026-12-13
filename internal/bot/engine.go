@@ -1076,11 +1076,9 @@ func parseCommand(text, botUsername string) (string, string) {
 	if !strings.HasPrefix(text, "/") {
 		return "", ""
 	}
-	fields := strings.SplitN(text, " ", 2)
-	head := strings.TrimPrefix(fields[0], "/")
-	args := ""
-	if len(fields) == 2 {
-		args = strings.TrimSpace(fields[1])
+	head, args := text[1:], ""
+	if i := strings.IndexAny(head, " \t\r\n"); i >= 0 {
+		head, args = head[:i], head[i+1:]
 	}
 	if at := strings.IndexByte(head, '@'); at >= 0 {
 		target := head[at+1:]
@@ -1089,7 +1087,7 @@ func parseCommand(text, botUsername string) (string, string) {
 		}
 		head = head[:at]
 	}
-	return strings.ToLower(head), args
+	return strings.ToLower(head), strings.TrimSpace(args)
 }
 
 func peerID(raw any) int64 {
