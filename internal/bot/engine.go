@@ -154,7 +154,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	for {
 		started := time.Now()
 		err := e.runSession(ctx)
-		if ctx.Err() != nil || err == nil || errors.Is(err, context.Canceled) {
+		if ctx.Err() != nil || err == nil {
 			return nil
 		}
 		if time.Since(started) > 30*time.Second {
@@ -302,17 +302,7 @@ func (e *Engine) runSession(ctx context.Context) error {
 		}()
 	}
 
-	// Keep MTProto TCP connection alive across Telegram's ~90s idle timeout.
-	sessCtx, cancelSess := context.WithCancel(ctx)
-	defer cancelSess()
-	go func() {
-		if kaErr := managed.KeepAlive(sessCtx, 40*time.Second); kaErr != nil && sessCtx.Err() == nil {
-			e.log.Warn("mtproto keepalive stopped", "err", kaErr)
-			cancelSess()
-		}
-	}()
-
-	err = managed.RunUpdates(sessCtx, func(uCtx context.Context, res *client.ObjectResult) error {
+	err = runUpdates(ctx, managed, func(uCtx context.Context, res *client.ObjectResult) error {
 		if res == nil || res.Object() == nil {
 			return nil
 		}
@@ -337,9 +327,6 @@ func (e *Engine) runSession(ctx context.Context) error {
 	})
 	close(queue)
 	wg.Wait()
-	if errors.Is(err, context.Canceled) {
-		return nil
-	}
 	return err
 }
 
