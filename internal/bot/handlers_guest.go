@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/ai"
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/ai"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 

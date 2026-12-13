@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
 )
 
 type Store struct {
@@ -31,6 +31,18 @@ func (s *Store) UpsertUser(_ context.Context, user domain.User) error {
 		}
 		if user.AccessHash == 0 {
 			user.AccessHash = prev.AccessHash
+		}
+		if user.Username == "" {
+			user.Username = prev.Username
+		}
+		if user.FirstName == "" {
+			user.FirstName = prev.FirstName
+		}
+		if user.LastName == "" {
+			user.LastName = prev.LastName
+		}
+		if user.LanguageCode == "" {
+			user.LanguageCode = prev.LanguageCode
 		}
 	} else if user.CreatedAt.IsZero() {
 		user.CreatedAt = now

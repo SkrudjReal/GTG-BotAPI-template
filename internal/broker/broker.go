@@ -3,7 +3,7 @@ package broker
 import (
 	"context"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
 )
 
 // Publisher emits domain/lifecycle events (user.started, chat.joined, etc.)

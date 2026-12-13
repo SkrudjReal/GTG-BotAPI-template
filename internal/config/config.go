@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bufio"
 	"errors"
 	"os"
 	"runtime"
@@ -75,6 +76,10 @@ type Config struct {
 	AIMaxLiveSessions  int
 	AITimeout          time.Duration
 	AutoConfigureBot   bool
+	BotProfileAutoSync bool
+	BotName            string
+	BotAbout           string
+	BotDescription     string
 	AIDecisionProvider string // off | luna | jev | gemini | laya
 	OpenAIAPIKey       string
 	JevBaseURL         string
@@ -90,6 +95,8 @@ type Config struct {
 }
 
 func Load() (Config, error) {
+	_ = LoadDotEnv(".env")
+
 	cfg := Config{
 		AppName:            envStr("APP_NAME", "gtg-mtproto-bot"),
 		Env:                envStr("APP_ENV", "dev"),
@@ -141,6 +148,10 @@ func Load() (Config, error) {
 		AIMaxLiveSessions:  envInt("AI_MAX_LIVE_SESSIONS", 4),
 		AITimeout:          envDuration("AI_TIMEOUT", 180*time.Second),
 		AutoConfigureBot:   envBool("BOT_AUTO_CONFIGURE_SETTINGS", false),
+		BotProfileAutoSync: envBool("BOT_PROFILE_AUTO_SYNC", true),
+		BotName:            envStr("BOT_NAME", ""),
+		BotAbout:           envStr("BOT_ABOUT", ""),
+		BotDescription:     envStr("BOT_DESCRIPTION", ""),
 		AIDecisionProvider: strings.ToLower(envStr("AI_DECISION_PROVIDER", "off")),
 		OpenAIAPIKey:       strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 		JevBaseURL:         envStr("JEV_BASE_URL", "http://127.0.0.1:4319"),
@@ -265,4 +276,46 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+// LoadDotEnv loads KEY=VALUE pairs from path into process env without
+// overwriting already-set variables. Missing files are ignored.
+func LoadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		idx := strings.IndexByte(line, '=')
+		if idx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:idx])
+		val := strings.TrimSpace(line[idx+1:])
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		} else if hash := strings.Index(val, " #"); hash >= 0 {
+			val = strings.TrimSpace(val[:hash])
+		}
+		if key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); !exists {
+			_ = os.Setenv(key, val)
+		}
+	}
+	return sc.Err()
 }

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/webapp"
+	"github.com/i-execute/GTG-BotAPI-template/internal/webapp"
 )
 
 func signInitData(params map[string]string, token string) string {

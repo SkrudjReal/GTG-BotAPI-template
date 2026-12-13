@@ -24,13 +24,15 @@ func (e *Engine) RegisterCommands(ctx context.Context) error {
 			cmds: []botCmd{
 				{Command: "start", Description: "Open main menu with RichMessage & Mini App"},
 				{Command: "help", Description: "Show features, inline commands & stats"},
+				{Command: "lang", Description: "Choose interface language"},
 			},
 		},
 		{
 			scope: tl.Dynamic{Name: "botCommandScopeUsers", Fields: map[string]any{}},
 			cmds: []botCmd{
-				{Command: "start", Description: "Launch bot home & Mini App"},
+				{Command: "start", Description: "Launch Firefly home & Mini App"},
 				{Command: "help", Description: "Guide, RichMessage & inline commands"},
+				{Command: "lang", Description: "Switch your global interface language"},
 				{Command: "miniapp", Description: "Open Telegram Mini App dashboard"},
 				{Command: "ai", Description: "Stream AI answer (Codex/AGY isolated OAuth)"},
 				{Command: "models", Description: "Discover live Codex & AGY CLI models"},
@@ -45,14 +47,24 @@ func (e *Engine) RegisterCommands(ctx context.Context) error {
 				{Command: "help", Description: "Bot capabilities in this group", Ephemeral: true},
 				{Command: "ephemeral", Description: "Private reply visible only to you", Ephemeral: true},
 				{Command: "chatinfo", Description: "Show saved group record from DB"},
+				{Command: "checklist", Description: "Create interactive group checklist"},
+				{Command: "ai", Description: "Stream AI answer (Codex/AGY)"},
+				{Command: "models", Description: "Discover live Codex & AGY models"},
+				{Command: "decide", Description: "Run calibrated AI decision"},
+				{Command: "guest", Description: "Inline & Guest Mode status"},
 			},
 		},
 		{
 			scope: tl.Dynamic{Name: "botCommandScopeChatAdmins", Fields: map[string]any{}},
 			cmds: []botCmd{
 				{Command: "help", Description: "Admin help & inline commands", Ephemeral: true},
+				{Command: "ephemeral", Description: "Private reply visible only to you", Ephemeral: true},
 				{Command: "chatinfo", Description: "Group registration status in DB"},
 				{Command: "checklist", Description: "Create interactive group checklist"},
+				{Command: "ai", Description: "Stream AI answer (Codex/AGY)"},
+				{Command: "models", Description: "Discover live Codex & AGY models"},
+				{Command: "decide", Description: "Run calibrated AI decision"},
+				{Command: "guest", Description: "Inline & Guest Mode status"},
 			},
 		},
 	}

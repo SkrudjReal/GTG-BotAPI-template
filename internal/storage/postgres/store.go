@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

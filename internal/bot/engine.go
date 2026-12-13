@@ -15,14 +15,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/ai"
-	"github.com/SkrudjReal/gtg-bot-template/internal/broker"
-	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
-	"github.com/SkrudjReal/gtg-bot-template/internal/config"
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/ai"
+	"github.com/i-execute/GTG-BotAPI-template/internal/broker"
+	"github.com/i-execute/GTG-BotAPI-template/internal/cache"
+	"github.com/i-execute/GTG-BotAPI-template/internal/config"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/entities"
 	"github.com/i-execute/GTG/session"
@@ -56,6 +56,9 @@ type Engine struct {
 	guardEnabled     bool
 	bootstrapped     bool
 	chatMeta         map[int64]chatSummary
+	joinWelcomed     map[int64]time.Time
+	userTGLang       map[int64]string
+	userPrefLang     map[int64]string
 }
 
 type chatSummary struct {
@@ -108,8 +111,11 @@ func NewEngine(
 			Model:      cfg.GeminiEmbedModel,
 			Dimensions: cfg.GeminiEmbedDim,
 		}),
-		entities: entities.New(),
-		chatMeta: make(map[int64]chatSummary),
+		entities:     entities.New(),
+		chatMeta:     make(map[int64]chatSummary),
+		joinWelcomed: make(map[int64]time.Time),
+		userTGLang:   make(map[int64]string),
+		userPrefLang: make(map[int64]string),
 	}
 
 	serializer := middleware.NewPerUserSerializer()
@@ -240,12 +246,20 @@ func (e *Engine) runSession(ctx context.Context) error {
 		if err := e.RegisterCommands(ctx); err != nil {
 			e.log.Warn("setBotCommands failed", "err", err)
 		}
+		if e.cfg.BotProfileAutoSync {
+			if err := e.SyncBotProfile(ctx); err != nil {
+				e.log.Warn("bot profile auto-sync failed", "err", err)
+			}
+		}
 		e.mu.Lock()
 		e.bootstrapped = true
 		e.mu.Unlock()
 	}
 	if err := e.saveVaultState(); err != nil {
 		e.log.Warn("vault save failed", "err", err)
+	}
+	if _, err := managed.Call(ctx, tl.Dynamic{Name: "updates.getState", Fields: map[string]any{}}); err != nil {
+		e.log.Warn("updates.getState failed", "err", err)
 	}
 
 	e.log.Info("mtproto bot online",
@@ -300,6 +314,7 @@ func (e *Engine) runSession(ctx context.Context) error {
 		// Zero-Dynamic fast-path: ingest peers directly from tlpack.Object and
 		// skip non-actionable updates (typing, read receipts, user status) with 0 map allocs.
 		_ = e.entities.IngestObject(obj)
+		e.ingestUsersFromObject(obj)
 		e.ingestChatsFromObject(obj)
 		if !hasActionableUpdate(obj) {
 			return nil
@@ -518,6 +533,8 @@ func (e *Engine) handleMessage(ctx context.Context, ev *middleware.Event) error 
 		return e.handleDecide(ctx, ev, args)
 	case "guest":
 		return e.handleGuestInfo(ctx, ev)
+	case "lang":
+		return e.handleLang(ctx, ev)
 	default:
 		return nil
 	}
@@ -757,6 +774,44 @@ func (e *Engine) DeleteMessages(ctx context.Context, chatID int64, ids []int32) 
 
 // --- Entity ingestion & zero-Dynamic object fast-filter ---
 
+func (e *Engine) ingestUsersFromObject(obj *tlpack.Object) {
+	if obj == nil {
+		return
+	}
+	usersVal, ok := obj.Field("users")
+	if !ok {
+		return
+	}
+	items, ok := usersVal.List()
+	if !ok || len(items) == 0 {
+		return
+	}
+	e.mu.Lock()
+	if len(e.userTGLang) >= maxChatMeta {
+		clear(e.userTGLang)
+	}
+	for _, item := range items {
+		u, ok := item.Object()
+		if !ok || u == nil || u.Plan() == nil || u.Plan().Name != "user" {
+			continue
+		}
+		idVal, ok := u.Field("id")
+		if !ok {
+			continue
+		}
+		id, ok := idVal.Int64()
+		if !ok || id == 0 {
+			continue
+		}
+		if lv, ok := u.Field("lang_code"); ok {
+			if lc, ok := lv.String(); ok && lc != "" {
+				e.userTGLang[id] = lc
+			}
+		}
+	}
+	e.mu.Unlock()
+}
+
 func (e *Engine) ingestChatsFromObject(obj *tlpack.Object) {
 	if obj == nil {
 		return
@@ -821,7 +876,9 @@ func hasActionableUpdate(obj *tlpack.Object) bool {
 	switch obj.Plan().Name {
 	case "updateShortMessage", "updateShortChatMessage",
 		"updateNewMessage", "updateNewChannelMessage",
-		"updateBotCallbackQuery", "updateBotInlineQuery",
+		"updateNewEphemeralMessage",
+		"updateBotCallbackQuery", "updateEphemeralBotCallbackQuery",
+		"updateBotInlineQuery",
 		"updateChatParticipant", "updateChannelParticipant",
 		"updateBotWidgetQuery", "updateBotGuestChatQuery",
 		"updateBotChatInviteRequester", "updateBotPrecheckoutQuery":
@@ -889,7 +946,7 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 			Text:      text,
 			Raw:       val,
 		}}
-	case "updateNewMessage", "updateNewChannelMessage":
+	case "updateNewMessage", "updateNewChannelMessage", "updateNewEphemeralMessage":
 		msg, ok := val.Fields["message"].(tl.Dynamic)
 		if !ok {
 			return nil
@@ -900,7 +957,13 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 		chatID := peerID(msg.Fields["peer_id"])
 		userID := peerID(msg.Fields["from_id"])
 		if userID == 0 {
+			userID, _ = asInt64(msg.Fields["receiver_id"])
+		}
+		if userID == 0 {
 			userID = chatID
+		}
+		if chatID == 0 {
+			chatID = userID
 		}
 		msgID, _ := asInt32(msg.Fields["id"])
 		text, _ := msg.Fields["message"].(string)
@@ -912,7 +975,7 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 			Text:      text,
 			Raw:       msg,
 		}}
-	case "updateBotCallbackQuery":
+	case "updateBotCallbackQuery", "updateEphemeralBotCallbackQuery":
 		qid, _ := asInt64(val.Fields["query_id"])
 		uid, _ := asInt64(val.Fields["user_id"])
 		chatID := peerID(val.Fields["peer"])

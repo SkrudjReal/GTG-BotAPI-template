@@ -1,4 +1,4 @@
-module github.com/SkrudjReal/gtg-bot-template
+module github.com/i-execute/GTG-BotAPI-template
 
 go 1.27.4
 

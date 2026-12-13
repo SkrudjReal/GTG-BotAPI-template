@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
 	"github.com/segmentio/kafka-go"
 )
 

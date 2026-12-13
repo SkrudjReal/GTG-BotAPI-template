@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/config"
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/storage/memory"
-	"github.com/SkrudjReal/gtg-bot-template/internal/storage/mongo"
-	"github.com/SkrudjReal/gtg-bot-template/internal/storage/mysql"
-	"github.com/SkrudjReal/gtg-bot-template/internal/storage/postgres"
+	"github.com/i-execute/GTG-BotAPI-template/internal/config"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/storage/memory"
+	"github.com/i-execute/GTG-BotAPI-template/internal/storage/mongo"
+	"github.com/i-execute/GTG-BotAPI-template/internal/storage/mysql"
+	"github.com/i-execute/GTG-BotAPI-template/internal/storage/postgres"
 )
 
 // Open instantiates the configured Repository backend (memory|postgres|mysql|mongo).

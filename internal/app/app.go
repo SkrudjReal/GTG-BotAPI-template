@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/bot"
-	"github.com/SkrudjReal/gtg-bot-template/internal/broker"
-	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
-	"github.com/SkrudjReal/gtg-bot-template/internal/config"
-	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
-	"github.com/SkrudjReal/gtg-bot-template/internal/storage"
-	"github.com/SkrudjReal/gtg-bot-template/internal/webapp"
+	"github.com/i-execute/GTG-BotAPI-template/internal/bot"
+	"github.com/i-execute/GTG-BotAPI-template/internal/broker"
+	"github.com/i-execute/GTG-BotAPI-template/internal/cache"
+	"github.com/i-execute/GTG-BotAPI-template/internal/config"
+	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
+	"github.com/i-execute/GTG-BotAPI-template/internal/storage"
+	"github.com/i-execute/GTG-BotAPI-template/internal/webapp"
 )
 
 // Run wires all infrastructure dependencies (DB, Redis/Memory cache, Kafka/Noop

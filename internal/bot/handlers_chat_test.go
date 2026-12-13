@@ -6,13 +6,13 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/broker"
-	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
-	"github.com/SkrudjReal/gtg-bot-template/internal/config"
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
-	"github.com/SkrudjReal/gtg-bot-template/internal/storage/memory"
+	"github.com/i-execute/GTG-BotAPI-template/internal/broker"
+	"github.com/i-execute/GTG-BotAPI-template/internal/cache"
+	"github.com/i-execute/GTG-BotAPI-template/internal/config"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
+	"github.com/i-execute/GTG-BotAPI-template/internal/storage/memory"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -47,6 +47,9 @@ func TestBotGroupJoinAndRemovalPersistsChat(t *testing.T) {
 	if err := eng.handleChatMember(context.Background(), joinEv); err != nil {
 		t.Fatalf("handleChatMember join failed: %v", err)
 	}
+	if eng.claimJoinWelcome(555001) {
+		t.Fatalf("expected second join welcome within 30s window to be deduplicated")
+	}
 	chat, ok, err := repo.GetChat(context.Background(), 555001)
 	if err != nil || !ok {
 		t.Fatalf("expected chat in repo, ok=%v err=%v", ok, err)
@@ -72,8 +75,63 @@ func TestBotGroupJoinAndRemovalPersistsChat(t *testing.T) {
 	if err := eng.handleChatMember(context.Background(), kickEv); err != nil {
 		t.Fatalf("handleChatMember kick failed: %v", err)
 	}
+	if !eng.claimJoinWelcome(555001) {
+		t.Fatalf("expected join welcome dedup to reset after kick")
+	}
 	chat, _, _ = repo.GetChat(context.Background(), 555001)
 	if chat.Status != domain.ChatStatusKicked {
 		t.Fatalf("expected status=kicked, got %s", chat.Status)
+	}
+}
+
+func TestExtractEphemeralMessageAndCallback(t *testing.T) {
+	eng := NewEngine(config.Config{DBDriver: "memory", CacheDriver: "memory", BrokerDriver: "noop"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), memory.New(), cache.NewMemory(64), broker.NoopPublisher{}, observability.NewMetrics("test_eph"))
+
+	evs := eng.extractEvents(tl.Dynamic{
+		Name: "updateNewEphemeralMessage",
+		Fields: map[string]any{
+			"message": tl.Dynamic{
+				Name: "ephemeralMessage",
+				Fields: map[string]any{
+					"id":      int32(77),
+					"from_id": tl.Dynamic{Name: "peerUser", Fields: map[string]any{"user_id": int64(100001)}},
+					"peer_id": tl.Dynamic{Name: "peerChannel", Fields: map[string]any{"channel_id": int64(200001)}},
+					"message": "/ephemeral@example_bot",
+				},
+			},
+		},
+	})
+	if len(evs) != 1 || evs[0].ChatID != 200001 || evs[0].UserID != 100001 || evs[0].Text != "/ephemeral@example_bot" {
+		t.Fatalf("unexpected ephemeral event: %+v", evs)
+	}
+}
+
+func TestGlobalUserLanguageAutoAndOverride(t *testing.T) {
+	ctx := context.Background()
+	eng := NewEngine(config.Config{DBDriver: "memory", CacheDriver: "memory", BrokerDriver: "noop"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), memory.New(), cache.NewMemory(64), broker.NoopPublisher{}, observability.NewMetrics("test_i18n"))
+
+	eng.mu.Lock()
+	eng.userTGLang[1001] = "ru-RU"
+	eng.mu.Unlock()
+
+	code, isAuto := eng.userLang(ctx, 1001)
+	if code != "ru" || !isAuto {
+		t.Fatalf("expected auto ru from Telegram lang_code, got code=%q auto=%v", code, isAuto)
+	}
+
+	eff, isAuto := eng.setUserLang(ctx, 1001, "de")
+	if eff != "de" || isAuto {
+		t.Fatalf("expected manual override de, got eff=%q auto=%v", eff, isAuto)
+	}
+	code, isAuto = eng.userLang(ctx, 1001)
+	if code != "de" || isAuto {
+		t.Fatalf("expected persisted de, got code=%q auto=%v", code, isAuto)
+	}
+
+	eff, isAuto = eng.setUserLang(ctx, 1001, "auto")
+	if eff != "ru" || !isAuto {
+		t.Fatalf("expected auto reset back to Telegram ru, got eff=%q auto=%v", eff, isAuto)
 	}
 }

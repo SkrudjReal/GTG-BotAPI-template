@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"

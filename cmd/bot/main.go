@@ -7,8 +7,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/app"
-	"github.com/SkrudjReal/gtg-bot-template/internal/config"
+	"github.com/i-execute/GTG-BotAPI-template/internal/app"
+	"github.com/i-execute/GTG-BotAPI-template/internal/config"
 )
 
 func main() {

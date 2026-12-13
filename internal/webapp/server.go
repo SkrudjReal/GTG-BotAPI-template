@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
+	"github.com/i-execute/GTG-BotAPI-template/internal/cache"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
 )
 
 //go:embed static/*

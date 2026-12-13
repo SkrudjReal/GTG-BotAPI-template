@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
+	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
 	"github.com/i-execute/GTG/tl"
 )
 

@@ -300,6 +300,39 @@ func (m *Message) List(items ...tl.Dynamic) *Message {
 	return m
 }
 
+// CheckItem describes one Layer 236 checkbox item inside pageBlockList.
+type CheckItem struct {
+	Text    tl.Dynamic
+	Checked bool
+}
+
+// Checklist appends a Layer 236 native checkbox list (pageListItemText#2f58683c
+// with checkbox:flags.0?true and optional checked:flags.1?true).
+func (m *Message) Checklist(items ...CheckItem) *Message {
+	listItems := make([]any, 0, len(items))
+	for _, it := range items {
+		flags := int32(1 << 0) // checkbox
+		fields := map[string]any{
+			"checkbox": true,
+			"text":     it.Text,
+		}
+		if it.Checked {
+			flags |= 1 << 1 // checked
+			fields["checked"] = true
+		}
+		fields["flags"] = flags
+		listItems = append(listItems, tl.Dynamic{
+			Name:   "pageListItemText",
+			Fields: fields,
+		})
+	}
+	m.blocks = append(m.blocks, tl.Dynamic{
+		Name:   "pageBlockList",
+		Fields: map[string]any{"items": listItems},
+	})
+	return m
+}
+
 // BuildTL produces an inputRichMessage#e4c449fc TL object.
 func (m *Message) BuildTL() tl.Dynamic {
 	flags := int32(0)

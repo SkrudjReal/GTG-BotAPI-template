@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 

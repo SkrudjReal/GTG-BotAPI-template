@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/i18n"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -31,6 +32,9 @@ func (e *Engine) handleChatMember(ctx context.Context, ev *middleware.Event) err
 		if err := e.repo.SetChatStatus(ctx, ev.ChatID, status); err != nil {
 			return err
 		}
+		e.mu.Lock()
+		delete(e.joinWelcomed, ev.ChatID)
+		e.mu.Unlock()
 		e.refreshActiveChatsGauge(ctx)
 		_ = e.broker.Publish(ctx, domain.AuditEvent{
 			Type:      "chat.left",
@@ -67,6 +71,9 @@ func (e *Engine) handleServiceAction(ctx context.Context, ev *middleware.Event, 
 			if err := e.repo.SetChatStatus(ctx, ev.ChatID, domain.ChatStatusKicked); err != nil {
 				return err
 			}
+			e.mu.Lock()
+			delete(e.joinWelcomed, ev.ChatID)
+			e.mu.Unlock()
 			e.refreshActiveChatsGauge(ctx)
 			_ = e.broker.Publish(ctx, domain.AuditEvent{
 				Type:      "chat.left",
@@ -80,7 +87,21 @@ func (e *Engine) handleServiceAction(ctx context.Context, ev *middleware.Event, 
 	return nil
 }
 
+func (e *Engine) claimJoinWelcome(chatID int64) bool {
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if prev, ok := e.joinWelcomed[chatID]; ok && now.Sub(prev) < 30*time.Second {
+		return false
+	}
+	e.joinWelcomed[chatID] = now
+	return true
+}
+
 func (e *Engine) registerJoinedChat(ctx context.Context, chatID, addedBy int64, isChannel bool) error {
+	existing, existed, _ := e.repo.GetChat(ctx, chatID)
+	wasActive := existed && existing.Status == domain.ChatStatusActive
+
 	e.mu.RLock()
 	meta := e.chatMeta[chatID]
 	e.mu.RUnlock()
@@ -108,6 +129,13 @@ func (e *Engine) registerJoinedChat(ctx context.Context, chatID, addedBy int64, 
 	}
 	e.refreshActiveChatsGauge(ctx)
 
+	// Telegram delivers both updateChannelParticipant and messageActionChatAddUser
+	// within milliseconds on group add (and also sends participant updates on
+	// admin permission edits). Deduplicate so we only publish & greet once.
+	if wasActive || !e.claimJoinWelcome(chatID) {
+		return nil
+	}
+
 	_ = e.broker.Publish(ctx, domain.AuditEvent{
 		Type:      "chat.joined",
 		UserID:    addedBy,
@@ -133,23 +161,25 @@ func (e *Engine) registerJoinedChat(ctx context.Context, chatID, addedBy int64, 
 }
 
 func (e *Engine) handleChatInfo(ctx context.Context, ev *middleware.Event) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
 	chat, ok, err := e.repo.GetChat(ctx, ev.ChatID)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" This chat is not registered yet (private chat or pending group sync).", nil)
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" "+i18n.T(lang, "chat.not_registered"), nil)
 	}
+	title := i18n.T(lang, "chat.record_title")
 	rm := rich.NewMessage().
-		Title(rich.Emoji(rich.DefaultIcons.Group), rich.Plain(" Chat Record")).
+		Title(rich.Emoji(rich.DefaultIcons.Group), rich.Plain(" "+title)).
 		List(
 			rich.Concat(rich.Bold(rich.Plain("ID: ")), rich.Code(rich.Plain(fmt.Sprintf("%d", chat.ID)))),
 			rich.Concat(rich.Bold(rich.Plain("Kind: ")), rich.Plain(string(chat.Kind))),
 			rich.Concat(rich.Bold(rich.Plain("Title: ")), rich.Plain(chat.Title)),
 			rich.Concat(rich.Bold(rich.Plain("Status: ")), rich.Plain(string(chat.Status))),
 		).
-		FallbackHTML(fmt.Sprintf("%s <b>Chat Record</b>\nID: <code>%d</code>\nKind: %s\nStatus: %s",
-			rich.DefaultIcons.Group.HTML(), chat.ID, chat.Kind, chat.Status))
+		FallbackHTML(fmt.Sprintf("%s <b>%s</b>\nID: <code>%d</code>\nKind: %s\nStatus: %s",
+			rich.DefaultIcons.Group.HTML(), title, chat.ID, chat.Kind, chat.Status))
 	return e.SendRichMessage(ctx, ev.ChatID, rm, nil)
 }
 

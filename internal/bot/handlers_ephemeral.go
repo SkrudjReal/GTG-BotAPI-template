@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/i18n"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -87,23 +88,22 @@ func (e *Engine) DeleteEphemeral(ctx context.Context, chatID, receiverUserID int
 }
 
 func (e *Engine) handleEphemeralDemo(ctx context.Context, ev *middleware.Event) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
+	title := i18n.T(lang, "ephemeral.title")
+	body := i18n.T(lang, "ephemeral.body", ev.UserID)
 	rm := rich.NewMessage().
-		Title(rich.Emoji(rich.DefaultIcons.Shield), rich.Plain(" Private Ephemeral Reply")).
-		Paragraph(
-			rich.Plain("Only "),
-			rich.Bold(rich.Plain(fmt.Sprintf("user #%d", ev.UserID))),
-			rich.Plain(" and this bot can see this message — zero noise in group chats (Bot API 10.2–10.4)."),
-		).
-		FallbackHTML(rich.DefaultIcons.Shield.HTML() + " <b>Private Ephemeral Reply</b>\nVisible only to you and the bot.")
+		Title(rich.Emoji(rich.DefaultIcons.Shield), rich.Plain(" "+title)).
+		Paragraph(rich.Plain(body)).
+		FallbackHTML(fmt.Sprintf("%s <b>%s</b>\n%s", rich.DefaultIcons.Shield.HTML(), title, body))
 
 	kb := rich.NewKeyboard().
 		Row(
-			rich.WebAppButton("Open Mini App", e.cfg.WebAppPublicURL, rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
-			rich.DisabledButton("Ephemeral Only", rich.DefaultIcons.Shield.ID),
+			e.miniAppButton(ev.ChatID == ev.UserID, i18n.T(lang, "btn.miniapp"), rich.StylePrimary),
+			rich.DisabledButton(i18n.T(lang, "ephemeral.only_btn"), rich.DefaultIcons.Shield.ID),
 		)
 
 	if err := e.SendEphemeralRich(ctx, ev.ChatID, ev.UserID, 0, rm, kb); err != nil {
-		// Graceful fallback in PM or if peer access_hash is unavailable.
+		e.log.Warn("ephemeral.sendMessage failed, falling back to regular rich message", "chat_id", ev.ChatID, "err", err)
 		return e.SendRichMessage(ctx, ev.ChatID, rm, kb)
 	}
 	return nil

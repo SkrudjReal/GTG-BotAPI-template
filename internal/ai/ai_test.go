@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/ai"
+	"github.com/i-execute/GTG-BotAPI-template/internal/ai"
 )
 
 func TestIsolatedCodexAndAGYHome(t *testing.T) {

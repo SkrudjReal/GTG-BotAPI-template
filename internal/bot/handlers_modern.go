@@ -3,10 +3,13 @@ package bot
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/i18n"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -178,10 +181,39 @@ func (e *Engine) handlePrecheckout(ctx context.Context, ev *middleware.Event) er
 }
 
 func (e *Engine) handleChecklistDemo(ctx context.Context, ev *middleware.Event) error {
-	return e.SendChecklist(ctx, ev.ChatID, "GTG Bot API 10.5 Launch Checklist", []string{
-		"Verify MTProto 2.0 encrypted vault",
-		"Configure PostgreSQL / Redis / Kafka",
-		"Test Ephemeral & Streaming RichMessage",
-		"Connect Codex / AGY OAuth isolated HOME",
-	}, true)
+	lang, _ := e.userLang(ctx, ev.UserID)
+	title := i18n.T(lang, "checklist.title")
+	tasks := []struct {
+		text    string
+		checked bool
+	}{
+		{"Verify MTProto 2.0 encrypted vault", true},
+		{"Configure PostgreSQL / Redis / Kafka", false},
+		{"Test Ephemeral & Streaming RichMessage", true},
+		{"Connect Codex / AGY OAuth isolated HOME", false},
+	}
+	plainTasks := make([]string, len(tasks))
+	for i, t := range tasks {
+		plainTasks[i] = t.text
+	}
+	err := e.SendChecklist(ctx, ev.ChatID, title, plainTasks, true)
+	if err != nil && strings.Contains(err.Error(), "PREMIUM_ACCOUNT_REQUIRED") {
+		items := make([]rich.CheckItem, 0, len(tasks))
+		var fb strings.Builder
+		fb.WriteString(rich.DefaultIcons.Check.HTML() + " <b>" + title + "</b>\n")
+		for _, t := range tasks {
+			items = append(items, rich.CheckItem{Text: rich.Plain(t.text), Checked: t.checked})
+			mark := "☐ "
+			if t.checked {
+				mark = "☑ "
+			}
+			fb.WriteString("\n" + mark + t.text)
+		}
+		rm := rich.NewMessage().
+			Title(rich.Emoji(rich.DefaultIcons.Check), rich.Plain(" "+title)).
+			Checklist(items...).
+			FallbackHTML(fb.String())
+		return e.SendRichMessage(ctx, ev.ChatID, rm, nil)
+	}
+	return err
 }

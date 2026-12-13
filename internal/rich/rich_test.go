@@ -3,7 +3,7 @@ package rich_test
 import (
 	"testing"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )

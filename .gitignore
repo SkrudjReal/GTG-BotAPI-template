@@ -90,6 +90,7 @@ data/
 *.vault
 *.bin
 *.lock
+*.sha256
 session.txt
 
 # Isolated AI OAuth HOME directories & credentials

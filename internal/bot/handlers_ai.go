@@ -5,21 +5,23 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/ai"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/ai"
+	"github.com/i-execute/GTG-BotAPI-template/internal/i18n"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 )
 
 // handleAI streams a response from Codex OAuth or AGY OAuth inside an isolated
 // per-chat HOME directory directly into Telegram Layer 236 Streaming RichMessage Drafts.
 // Usage: /ai <prompt>  or  /ai agy <prompt>  or  /ai codex <prompt>
 func (e *Engine) handleAI(ctx context.Context, ev *middleware.Event, args string) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
 	args = strings.TrimSpace(args)
 	if args == "" {
-		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Sparkle.HTML()+" Usage: <code>/ai [codex|agy] &lt;prompt&gt;</code>", nil)
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Sparkle.HTML()+" "+i18n.T(lang, "ai.usage"), nil)
 	}
 	if e.aiRunner == nil {
-		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" AI runner is disabled.", nil)
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" "+i18n.T(lang, "ai.disabled"), nil)
 	}
 
 	backend := e.cfg.AIDefaultBackend
@@ -57,12 +59,13 @@ func (e *Engine) handleAI(ctx context.Context, ev *middleware.Event, args string
 // handleDecide demonstrates calibrated Jev / Luna / Gemini / Laya decisions
 // rendered inside a Bot API 10.2/10.3 RichMessage pageBlockTable.
 func (e *Engine) handleDecide(ctx context.Context, ev *middleware.Event, text string) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Terminal.HTML()+" Usage: <code>/decide &lt;text to classify&gt;</code>", nil)
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Terminal.HTML()+" "+i18n.T(lang, "decide.usage"), nil)
 	}
 	if e.decider == nil || !e.decider.Enabled() {
-		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" Decision provider is off (set <code>AI_DECISION_PROVIDER=luna|jev|gemini|laya</code>).", nil)
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" "+i18n.T(lang, "decide.off"), nil)
 	}
 
 	ans, err := e.decider.Ask(ctx, "cmd_decide", text, []ai.Question{
@@ -103,8 +106,9 @@ func (e *Engine) handleDecide(ctx context.Context, ev *middleware.Event, text st
 // handleModels (/models [codex|agy|all] [refresh]) discovers live models from
 // Codex CLI (app-server / models_cache.json) and Antigravity CLI (`agy models`).
 func (e *Engine) handleModels(ctx context.Context, ev *middleware.Event, args string) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
 	if e.aiRunner == nil {
-		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" AI runner is disabled.", nil)
+		return e.SendHTML(ctx, ev.ChatID, rich.DefaultIcons.Warning.HTML()+" "+i18n.T(lang, "ai.disabled"), nil)
 	}
 	provider := "all"
 	refresh := false
@@ -139,8 +143,9 @@ func (e *Engine) handleModels(ctx context.Context, ev *middleware.Event, args st
 		})
 	}
 
+	title := i18n.T(lang, "models.title")
 	rm := rich.NewMessage().
-		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" Available CLI Models")).
+		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" "+title)).
 		Paragraph(
 			rich.Plain("Defaults (medium): Codex="),
 			rich.Code(rich.Plain(e.aiRunner.DefaultCodexModel())),

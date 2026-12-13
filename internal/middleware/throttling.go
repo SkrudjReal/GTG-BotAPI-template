@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
-	"github.com/SkrudjReal/gtg-bot-template/internal/observability"
+	"github.com/i-execute/GTG-BotAPI-template/internal/cache"
+	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
 )
 
 type ThrottleOptions struct {

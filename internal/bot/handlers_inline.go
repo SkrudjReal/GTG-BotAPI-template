@@ -6,9 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/i18n"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -18,6 +19,7 @@ import (
 //   - "@bot chat"          -> group-friendly status & invite card
 //   - "@bot help"          -> quick inline command reference
 func (e *Engine) handleInlineQuery(ctx context.Context, ev *middleware.Event) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
 	query := strings.TrimSpace(ev.Text)
 	peerType := ""
 	if pt, ok := ev.Raw.Fields["peer_type"].(tl.Dynamic); ok {
@@ -40,7 +42,7 @@ func (e *Engine) handleInlineQuery(ctx context.Context, ev *middleware.Event) er
 		if body == "" {
 			body = "Custom RichMessage sent via inline mode!"
 		}
-		results = append(results, e.inlineRichCard("card-custom", "Send RichMessage Card", body, peerType))
+		results = append(results, e.inlineRichCard(lang, "card-custom", i18n.T(lang, "inline.card_scope"), body, peerType))
 
 	case strings.HasPrefix(lower, "chat"):
 		results = append(results, e.inlineChatCard(ctx, peerType))
@@ -51,10 +53,10 @@ func (e *Engine) handleInlineQuery(ctx context.Context, ev *middleware.Event) er
 	default:
 		// Default catalog — tailored to whether the user invoked inline in a group or PM.
 		if query != "" {
-			results = append(results, e.inlineRichCard("card-quick", "Rich Card: "+query, query, peerType))
+			results = append(results, e.inlineRichCard(lang, "card-quick", i18n.T(lang, "inline.card_scope")+": "+query, query, peerType))
 		}
 		results = append(results,
-			e.inlineRichCard("card-demo", "Demo RichMessage + Premium Emoji", "Native MTProto Layer 236 RichMessage card.", peerType),
+			e.inlineRichCard(lang, "card-demo", "Demo RichMessage + Premium Emoji", "Native MTProto Layer 236 RichMessage card.", peerType),
 			e.inlineChatCard(ctx, peerType),
 			e.inlineHelpCard(),
 		)
@@ -71,7 +73,7 @@ func (e *Engine) handleInlineQuery(ctx context.Context, ev *middleware.Event) er
 			"switch_webview": tl.Dynamic{
 				Name: "inlineBotWebView",
 				Fields: map[string]any{
-					"text": "Open Mini App",
+					"text": i18n.T(lang, "btn.miniapp"),
 					"url":  e.cfg.WebAppPublicURL,
 				},
 			},
@@ -80,10 +82,10 @@ func (e *Engine) handleInlineQuery(ctx context.Context, ev *middleware.Event) er
 	return err
 }
 
-func (e *Engine) inlineRichCard(id, title, body, peerType string) tl.Dynamic {
-	scopeLabel := "Inline Card"
+func (e *Engine) inlineRichCard(lang, id, title, body, peerType string) tl.Dynamic {
+	scopeLabel := i18n.T(lang, "inline.card_scope")
 	if peerType == "inlineQueryPeerTypeChat" || peerType == "inlineQueryPeerTypeMegagroup" {
-		scopeLabel = "Group Inline Card"
+		scopeLabel = i18n.T(lang, "inline.group_scope")
 	}
 	rm := rich.NewMessage().
 		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" "+scopeLabel)).
@@ -94,8 +96,8 @@ func (e *Engine) inlineRichCard(id, title, body, peerType string) tl.Dynamic {
 	// via switch_webview in messages.setInlineBotResults above; inside the card use URLButton.
 	kb := rich.NewKeyboard().
 		Row(
-			rich.URLButton("Open Bot", fmt.Sprintf("https://t.me/%s?start=inline", e.BotUsername()), rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
-			rich.SwitchInlineButton("Send Another", "card ", true, nil, rich.StyleDefault, rich.DefaultIcons.Search.ID),
+			rich.URLButton(i18n.T(lang, "btn.open_bot"), fmt.Sprintf("https://t.me/%s?start=inline", e.BotUsername()), rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
+			rich.SwitchInlineButton(i18n.T(lang, "btn.send_another"), "card ", true, nil, rich.StyleDefault, rich.DefaultIcons.Search.ID),
 		)
 
 	return tl.Dynamic{

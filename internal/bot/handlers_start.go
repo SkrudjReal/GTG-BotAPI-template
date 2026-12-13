@@ -3,11 +3,13 @@ package bot
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
-	"github.com/SkrudjReal/gtg-bot-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/i18n"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
 )
 
 func (e *Engine) handleStart(ctx context.Context, ev *middleware.Event, payload string) error {
@@ -23,7 +25,11 @@ func (e *Engine) handleStart(ctx context.Context, ev *middleware.Event, payload 
 		Timestamp: time.Now().UTC(),
 	})
 
-	rm, kb := e.buildStartView(ctx, payload)
+	if strings.EqualFold(strings.TrimSpace(payload), "lang") {
+		return e.handleLang(ctx, ev)
+	}
+
+	rm, kb := e.buildStartView(ctx, ev.UserID, payload, ev.ChatID == ev.UserID)
 	if e.cfg.StartPreviewURL != "" {
 		opt := WebPreviewOptions{
 			URL:        e.cfg.StartPreviewURL,
@@ -38,79 +44,84 @@ func (e *Engine) handleStart(ctx context.Context, ev *middleware.Event, payload 
 }
 
 func (e *Engine) handleMiniAppShortcut(ctx context.Context, ev *middleware.Event) error {
+	lang, _ := e.userLang(ctx, ev.UserID)
 	rm := rich.NewMessage().
-		Title(rich.Emoji(rich.DefaultIcons.WebApp), rich.Plain(" Telegram Mini App")).
-		Paragraph(rich.Plain("Launch the embedded Mini App verified with "), rich.Code(rich.Plain("HMAC-SHA256 initData")), rich.Plain(".")).
-		FallbackHTML(rich.DefaultIcons.WebApp.HTML() + " <b>Telegram Mini App</b>\nOpen the Mini App using the button below.")
+		Title(rich.Emoji(rich.DefaultIcons.WebApp), rich.Plain(" "+i18n.T(lang, "miniapp.title"))).
+		Paragraph(rich.Plain(i18n.T(lang, "miniapp.body"))).
+		FallbackHTML(fmt.Sprintf("%s <b>%s</b>\n%s", rich.DefaultIcons.WebApp.HTML(), i18n.T(lang, "miniapp.title"), i18n.T(lang, "miniapp.body")))
 
 	kb := rich.NewKeyboard().
-		Row(rich.WebAppButton("Open Mini App", e.cfg.WebAppPublicURL, rich.StylePrimary, rich.DefaultIcons.WebApp.ID))
+		Row(e.miniAppButton(ev.ChatID == ev.UserID, i18n.T(lang, "btn.miniapp"), rich.StylePrimary))
 	return e.SendRichMessage(ctx, ev.ChatID, rm, kb)
 }
 
-func (e *Engine) buildStartView(ctx context.Context, startParam string) (*rich.Message, *rich.Keyboard) {
+func (e *Engine) miniAppButton(isPrivate bool, label string, style rich.ButtonStyle) rich.InlineButton {
+	if isPrivate {
+		return rich.WebAppButton(label, e.cfg.WebAppPublicURL, style, rich.DefaultIcons.WebApp.ID)
+	}
+	target := e.cfg.WebAppPublicURL
+	if u := e.BotUsername(); u != "" {
+		target = fmt.Sprintf("https://t.me/%s?start=miniapp", u)
+	}
+	return rich.URLButton(label, target, style, rich.DefaultIcons.WebApp.ID)
+}
+
+func (e *Engine) buildStartView(ctx context.Context, userID int64, startParam string, isPrivate bool) (*rich.Message, *rich.Keyboard) {
+	lang, _ := e.userLang(ctx, userID)
 	stats, _ := e.repo.Stats(ctx)
-	subtitle := "Native MTProto 2.0 Bot on GTG (Layer 236)"
+	subtitle := i18n.T(lang, "start.subtitle")
 	if startParam != "" {
-		subtitle += " · param: " + startParam
+		subtitle += " · " + startParam
 	}
 
 	rm := rich.NewMessage().
-		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" Welcome to GTG Bot Template")).
+		Title(rich.Emoji(rich.DefaultIcons.Sparkle), rich.Plain(" "+i18n.T(lang, "start.title"))).
 		Subtitle(rich.Plain(subtitle)).
 		Paragraph(
 			rich.Emoji(rich.DefaultIcons.Rocket),
-			rich.Plain(" Powered by "),
-			rich.Bold(rich.Plain("GTG MTProto 2.0")),
-			rich.Plain(" with "),
-			rich.Bold(rich.Plain("Premium Emoji")),
-			rich.Plain(", "),
-			rich.Bold(rich.Plain("Layer 236 RichMessage")),
-			rich.Plain(", "),
-			rich.Bold(rich.Plain("Throttling")),
-			rich.Plain(" & "),
-			rich.Bold(rich.Plain("Mini App")),
-			rich.Plain("."),
+			rich.Plain(" "+i18n.T(lang, "start.body")),
 		).
 		List(
-			rich.Concat(rich.Emoji(rich.DefaultIcons.Check), rich.Plain(fmt.Sprintf(" Registered users: %d", stats.Users))),
-			rich.Concat(rich.Emoji(rich.DefaultIcons.Group), rich.Plain(fmt.Sprintf(" Tracked active groups: %d", stats.ActiveChats))),
-			rich.Concat(rich.Emoji(rich.DefaultIcons.Shield), rich.Plain(fmt.Sprintf(" Stack: db=%s · cache=%s · broker=%s", e.cfg.DBDriver, e.cfg.CacheDriver, e.cfg.BrokerDriver))),
+			rich.Concat(rich.Emoji(rich.DefaultIcons.Check), rich.Plain(" "+i18n.T(lang, "start.users", stats.Users))),
+			rich.Concat(rich.Emoji(rich.DefaultIcons.Group), rich.Plain(" "+i18n.T(lang, "start.groups", stats.ActiveChats))),
+			rich.Concat(rich.Emoji(rich.DefaultIcons.Shield), rich.Plain(" "+i18n.T(lang, "start.stack", e.cfg.DBDriver, e.cfg.CacheDriver, e.cfg.BrokerDriver))),
 		).
 		Blockquote(
 			true,
-			rich.Plain("Quick tips"),
-			rich.Plain("Type "),
-			rich.Code(rich.Plain("@"+e.BotUsername()+" card Hello")),
-			rich.Plain(" in any chat to send a RichMessage inline card, or add this bot to a group to auto-register it in the database."),
+			rich.Plain(i18n.T(lang, "start.tip_caption")),
+			rich.Plain(i18n.T(lang, "start.tip_body", e.BotUsername())),
 		).
 		FallbackHTML(fmt.Sprintf(
-			"%s <b>Welcome to GTG Bot Template</b>\n<i>%s</i>\n\n"+
-				"%s Powered by <b>GTG MTProto 2.0</b> with <b>Premium Emoji</b>, <b>Layer 236 RichMessage</b>, <b>Throttling</b>, <b>Mini App</b> &amp; <b>Isolated AI OAuth</b>.\n\n"+
-				"%s Registered users: <b>%d</b>\n"+
-				"%s Tracked active groups: <b>%d</b>\n"+
-				"%s Stack: <code>db=%s · cache=%s · broker=%s</code>\n\n"+
-				"<blockquote expandable>Type <code>@%s card Hello</code> in any chat for inline/guest cards, or try <code>/help</code>, <code>/models</code>, <code>/ai</code>.</blockquote>",
-			rich.DefaultIcons.Sparkle.HTML(),
+			"%s <b>%s</b>\n<i>%s</i>\n\n"+
+				"%s %s\n\n"+
+				"%s %s\n"+
+				"%s %s\n"+
+				"%s <code>%s</code>\n\n"+
+				"<blockquote expandable>%s</blockquote>",
+			rich.DefaultIcons.Sparkle.HTML(), i18n.T(lang, "start.title"),
 			subtitle,
-			rich.DefaultIcons.Rocket.HTML(),
-			rich.DefaultIcons.Check.HTML(), stats.Users,
-			rich.DefaultIcons.Group.HTML(), stats.ActiveChats,
-			rich.DefaultIcons.Shield.HTML(), e.cfg.DBDriver, e.cfg.CacheDriver, e.cfg.BrokerDriver,
-			e.BotUsername(),
+			rich.DefaultIcons.Rocket.HTML(), i18n.T(lang, "start.body"),
+			rich.DefaultIcons.Check.HTML(), i18n.T(lang, "start.users", stats.Users),
+			rich.DefaultIcons.Group.HTML(), i18n.T(lang, "start.groups", stats.ActiveChats),
+			rich.DefaultIcons.Shield.HTML(), i18n.T(lang, "start.stack", e.cfg.DBDriver, e.cfg.CacheDriver, e.cfg.BrokerDriver),
+			i18n.T(lang, "start.tip_body", e.BotUsername()),
 		))
 
 	kb := rich.NewKeyboard().
 		Row(
-			rich.WebAppButton("Open Mini App", e.cfg.WebAppPublicURL, rich.StylePrimary, rich.DefaultIcons.WebApp.ID),
+			e.miniAppButton(isPrivate, i18n.T(lang, "btn.miniapp"), rich.StylePrimary),
 		).
 		Row(
-			rich.CallbackButton("Help & Features", "menu:help", rich.StyleSuccess, rich.DefaultIcons.Sparkle.ID),
-			rich.CallbackButton("HTML Emoji Demo", "demo:html", rich.StyleDefault, rich.DefaultIcons.Terminal.ID),
-		).
-		Row(
+			rich.CallbackButton(i18n.T(lang, "btn.help"), "menu:help", rich.StyleSuccess, rich.DefaultIcons.Sparkle.ID),
+			rich.CallbackButton(i18n.T(lang, "btn.html_demo"), "demo:html", rich.StyleDefault, rich.DefaultIcons.Terminal.ID),
+		)
+
+	if isPrivate {
+		info := i18n.Info(lang)
+		kb.Row(
+			rich.CallbackButton(fmt.Sprintf("🌐 %s (%s)", i18n.T(lang, "btn.lang"), info.Flag), "menu:lang", rich.StyleDefault, 0),
 			rich.SwitchInlineButton(
-				"Inline in Any Chat",
+				i18n.T(lang, "btn.inline_any"),
 				"card ",
 				false,
 				[]string{"inlineQueryPeerTypePM", "inlineQueryPeerTypeChat", "inlineQueryPeerTypeMegagroup"},
@@ -118,6 +129,18 @@ func (e *Engine) buildStartView(ctx context.Context, startParam string) (*rich.M
 				rich.DefaultIcons.Search.ID,
 			),
 		)
+	} else {
+		kb.Row(
+			rich.SwitchInlineButton(
+				i18n.T(lang, "btn.inline_any"),
+				"card ",
+				false,
+				[]string{"inlineQueryPeerTypePM", "inlineQueryPeerTypeChat", "inlineQueryPeerTypeMegagroup"},
+				rich.StyleDefault,
+				rich.DefaultIcons.Search.ID,
+			),
+		)
+	}
 
 	return rm, kb
 }

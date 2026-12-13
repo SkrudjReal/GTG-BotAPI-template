@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/domain"
+	"github.com/i-execute/GTG-BotAPI-template/internal/domain"
 	_ "github.com/go-sql-driver/mysql"
 )
 

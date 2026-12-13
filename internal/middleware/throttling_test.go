@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SkrudjReal/gtg-bot-template/internal/cache"
-	"github.com/SkrudjReal/gtg-bot-template/internal/middleware"
+	"github.com/i-execute/GTG-BotAPI-template/internal/cache"
+	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
 )
 
 func TestThrottleAllowsBurstBlocksSpamAndExemptsAdmins(t *testing.T) {
