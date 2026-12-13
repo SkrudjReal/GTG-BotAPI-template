@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/i-execute/GTG-BotAPI-template/internal/bot"
 	"github.com/i-execute/GTG-BotAPI-template/internal/broker"
@@ -72,34 +73,51 @@ func Run(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("app: init webapp server: %w", err)
 	}
 
-	httpErrCh := make(chan error, 1)
-	go func() {
-		log.Info("mini app & metrics http server listening", "addr", cfg.HTTPAddr)
-		if err := httpSrv.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			httpErrCh <- err
-		}
-	}()
-	defer func() {
-		sCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownBudget)
-		defer cancel()
-		_ = httpSrv.Shutdown(sCtx)
-	}()
-
 	engine := bot.NewEngine(cfg, log, repo, cacheStore, pub, metrics)
-	botErrCh := make(chan error, 1)
-	go func() {
-		botErrCh <- engine.Run(ctx)
-	}()
+	log.Info("starting HTTP server", "addr", cfg.HTTPAddr)
+	return runServices(ctx, cfg.ShutdownBudget, httpSrv, engine.Run)
+}
 
+type httpService interface {
+	Start() error
+	Shutdown(context.Context) error
+}
+
+// Cancel the worker on an HTTP startup error too. Wait for its session
+// cleanup before Run closes storage, the broker and the cache.
+func runServices(ctx context.Context, budget time.Duration, srv httpService, run func(context.Context) error) error {
+	workerCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	httpDone, workerDone := make(chan error, 1), make(chan error, 1)
+	go func(done chan<- error) { done <- srv.Start() }(httpDone)
+	go func(done chan<- error) { done <- run(workerCtx) }(workerDone)
+
+	var httpErr, workerErr error
 	select {
 	case <-ctx.Done():
-		log.Info("shutdown signal received, draining", "budget", cfg.ShutdownBudget)
-		return nil
-	case err := <-httpErrCh:
-		return fmt.Errorf("http server: %w", err)
-	case err := <-botErrCh:
-		return err
+	case httpErr = <-httpDone:
+		httpDone = nil
+	case workerErr = <-workerDone:
+		workerDone = nil
 	}
+	stop()
+	shutdown, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	shutdownErr := srv.Shutdown(shutdown)
+	for httpDone != nil || workerDone != nil {
+		select {
+		case httpErr = <-httpDone:
+			httpDone = nil
+		case workerErr = <-workerDone:
+			workerDone = nil
+		case <-shutdown.Done():
+			return errors.Join(httpErr, workerErr, shutdownErr, shutdown.Err())
+		}
+	}
+	if errors.Is(httpErr, http.ErrServerClosed) {
+		httpErr = nil
+	}
+	return errors.Join(httpErr, workerErr, shutdownErr)
 }
 
 func newLogger(cfg config.Config) *slog.Logger {
