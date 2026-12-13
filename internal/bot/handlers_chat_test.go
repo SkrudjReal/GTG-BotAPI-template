@@ -88,12 +88,13 @@ func TestExtractEphemeralMessageAndCallback(t *testing.T) {
 	eng := NewEngine(config.Config{DBDriver: "memory", CacheDriver: "memory", BrokerDriver: "noop"},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), memory.New(), cache.NewMemory(64), broker.NoopPublisher{}, observability.NewMetrics("test_eph"))
 
-	evs := eng.extractEvents(tl.Dynamic{
+	ev := eng.extractEvent(testObject(t, tl.Dynamic{
 		Name: "updateNewEphemeralMessage",
 		Fields: map[string]any{
 			"message": tl.Dynamic{
 				Name: "ephemeralMessage",
 				Fields: map[string]any{
+					"receiver_id": int64(100001), "date": int32(1),
 					"id":      int32(77),
 					"from_id": tl.Dynamic{Name: "peerUser", Fields: map[string]any{"user_id": int64(100001)}},
 					"peer_id": tl.Dynamic{Name: "peerChannel", Fields: map[string]any{"channel_id": int64(200001)}},
@@ -101,9 +102,9 @@ func TestExtractEphemeralMessageAndCallback(t *testing.T) {
 				},
 			},
 		},
-	})
-	if len(evs) != 1 || evs[0].ChatID != 200001 || evs[0].UserID != 100001 || evs[0].Text != "/ephemeral@example_bot" {
-		t.Fatalf("unexpected ephemeral event: %+v", evs)
+	}))
+	if ev == nil || ev.ChatID != 200001 || ev.UserID != 100001 || ev.Text != "/ephemeral@example_bot" {
+		t.Fatalf("unexpected ephemeral event: %+v", ev)
 	}
 }
 

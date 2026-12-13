@@ -312,18 +312,14 @@ func (e *Engine) runSession(ctx context.Context) error {
 		_ = e.entities.IngestObject(obj)
 		e.ingestUsersFromObject(obj)
 		e.ingestChatsFromObject(obj)
-		if !hasActionableUpdate(obj) {
-			return nil
-		}
-		dyn := res.Dynamic()
-		for _, ev := range e.extractEvents(dyn) {
+		return e.visitUpdates(obj, func(ev *middleware.Event) error {
 			select {
 			case queue <- ev:
+				return nil
 			case <-uCtx.Done():
 				return uCtx.Err()
 			}
-		}
-		return nil
+		})
 	})
 	close(queue)
 	wg.Wait()
@@ -862,88 +858,68 @@ func (e *Engine) ingestChatsFromObject(obj *tlpack.Object) {
 	e.mu.Unlock()
 }
 
-func hasActionableUpdate(obj *tlpack.Object) bool {
+// visitUpdates walks the decoded container once. Peer lists were already
+// ingested above. Only materialize the raw updates that handlers can use.
+func (e *Engine) visitUpdates(obj *tlpack.Object, emit func(*middleware.Event) error) error {
 	if obj == nil || obj.Plan() == nil {
-		return false
+		return nil
 	}
 	switch obj.Plan().Name {
-	case "updateShortMessage", "updateShortChatMessage",
-		"updateNewMessage", "updateNewChannelMessage",
-		"updateNewEphemeralMessage",
-		"updateBotCallbackQuery", "updateEphemeralBotCallbackQuery",
-		"updateBotInlineQuery",
-		"updateChatParticipant", "updateChannelParticipant",
-		"updateBotWidgetQuery", "updateBotGuestChatQuery",
-		"updateBotChatInviteRequester", "updateBotPrecheckoutQuery":
-		return true
 	case "updateShort":
-		if v, ok := obj.Field("update"); ok {
-			if sub, ok := v.Object(); ok {
-				return hasActionableUpdate(sub)
-			}
-		}
-		return false
+		v, _ := obj.Field("update")
+		obj, _ = v.Object()
 	case "updates", "updatesCombined":
-		if v, ok := obj.Field("updates"); ok {
-			if items, ok := v.List(); ok {
-				for _, it := range items {
-					if sub, ok := it.Object(); ok && hasActionableUpdate(sub) {
-						return true
-					}
+		v, _ := obj.Field("updates")
+		items, _ := v.List()
+		for _, item := range items {
+			sub, _ := item.Object()
+			if ev := e.extractEvent(sub); ev != nil {
+				if err := emit(ev); err != nil {
+					return err
 				}
 			}
 		}
-		return false
-	default:
-		return false
+		return nil
 	}
+	if ev := e.extractEvent(obj); ev != nil {
+		return emit(ev)
+	}
+	return nil
 }
 
-func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
-	switch val.Name {
-	case "updates", "updatesCombined":
-		list, _ := val.Fields["updates"].([]any)
-		var out []*middleware.Event
-		for _, raw := range list {
-			if sub, ok := raw.(tl.Dynamic); ok {
-				out = append(out, e.extractEvents(sub)...)
-			}
+func (e *Engine) extractEvent(obj *tlpack.Object) *middleware.Event {
+	if obj.Plan() == nil {
+		return nil
+	}
+	switch obj.Plan().Name {
+	case "updateShortMessage", "updateShortChatMessage":
+		val := tlpack.ObjectToDynamic(obj)
+		if out, _ := val.Fields["out"].(bool); out {
+			return nil
 		}
-		return out
-	case "updateShort":
-		if sub, ok := val.Fields["update"].(tl.Dynamic); ok {
-			return e.extractEvents(sub)
-		}
-	case "updateShortMessage":
 		uid, _ := asInt64(val.Fields["user_id"])
+		chatID := uid
+		if val.Name == "updateShortChatMessage" {
+			uid, _ = asInt64(val.Fields["from_id"])
+			chatID, _ = asInt64(val.Fields["chat_id"])
+		}
 		msgID, _ := asInt32(val.Fields["id"])
 		text, _ := val.Fields["message"].(string)
-		return []*middleware.Event{{
-			Kind:      middleware.KindMessage,
-			UserID:    uid,
-			ChatID:    uid,
-			MessageID: msgID,
-			Text:      text,
-			Raw:       val,
-		}}
-	case "updateShortChatMessage":
-		uid, _ := asInt64(val.Fields["from_id"])
-		chatID, _ := asInt64(val.Fields["chat_id"])
-		msgID, _ := asInt32(val.Fields["id"])
-		text, _ := val.Fields["message"].(string)
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:      middleware.KindMessage,
 			UserID:    uid,
 			ChatID:    chatID,
 			MessageID: msgID,
 			Text:      text,
 			Raw:       val,
-		}}
+		}
 	case "updateNewMessage", "updateNewChannelMessage", "updateNewEphemeralMessage":
-		msg, ok := val.Fields["message"].(tl.Dynamic)
-		if !ok {
+		field, _ := obj.Field("message")
+		child, ok := field.Object()
+		if !ok || child == nil {
 			return nil
 		}
+		msg := tlpack.ObjectToDynamic(child)
 		if outFlag, _ := msg.Fields["out"].(bool); outFlag {
 			return nil
 		}
@@ -960,21 +936,22 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 		}
 		msgID, _ := asInt32(msg.Fields["id"])
 		text, _ := msg.Fields["message"].(string)
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:      middleware.KindMessage,
 			UserID:    userID,
 			ChatID:    chatID,
 			MessageID: msgID,
 			Text:      text,
 			Raw:       msg,
-		}}
+		}
 	case "updateBotCallbackQuery", "updateEphemeralBotCallbackQuery":
+		val := tlpack.ObjectToDynamic(obj)
 		qid, _ := asInt64(val.Fields["query_id"])
 		uid, _ := asInt64(val.Fields["user_id"])
 		chatID := peerID(val.Fields["peer"])
 		msgID, _ := asInt32(val.Fields["msg_id"])
 		dataBytes, _ := val.Fields["data"].([]byte)
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:      middleware.KindCallback,
 			QueryID:   qid,
 			UserID:    uid,
@@ -982,37 +959,40 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 			MessageID: msgID,
 			Data:      string(dataBytes),
 			Raw:       val,
-		}}
+		}
 	case "updateBotInlineQuery":
+		val := tlpack.ObjectToDynamic(obj)
 		qid, _ := asInt64(val.Fields["query_id"])
 		uid, _ := asInt64(val.Fields["user_id"])
 		q, _ := val.Fields["query"].(string)
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:    middleware.KindInlineQuery,
 			QueryID: qid,
 			UserID:  uid,
 			Text:    q,
 			Raw:     val,
-		}}
+		}
 	case "updateChatParticipant", "updateChannelParticipant":
+		val := tlpack.ObjectToDynamic(obj)
 		chatID, _ := asInt64(val.Fields["chat_id"])
 		if chatID == 0 {
 			chatID, _ = asInt64(val.Fields["channel_id"])
 		}
 		uid, _ := asInt64(val.Fields["user_id"])
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:   middleware.KindChatMember,
 			UserID: uid,
 			ChatID: chatID,
 			Raw:    val,
-		}}
+		}
 	case "updateBotWidgetQuery":
+		val := tlpack.ObjectToDynamic(obj)
 		qid, _ := asInt64(val.Fields["query_id"])
 		uid, _ := asInt64(val.Fields["user_id"])
 		chatID := peerID(val.Fields["peer"])
 		msgID, _ := asInt32(val.Fields["msg_id"])
 		dataBytes, _ := val.Fields["data"].([]byte)
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:      middleware.KindWidgetQuery,
 			QueryID:   qid,
 			UserID:    uid,
@@ -1020,8 +1000,9 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 			MessageID: msgID,
 			Data:      string(dataBytes),
 			Raw:       val,
-		}}
+		}
 	case "updateBotGuestChatQuery":
+		val := tlpack.ObjectToDynamic(obj)
 		qid, _ := asInt64(val.Fields["query_id"])
 		var (
 			uid    int64
@@ -1038,7 +1019,7 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 			msgID, _ = asInt32(msg.Fields["id"])
 			text, _ = msg.Fields["message"].(string)
 		}
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:      middleware.KindGuestQuery,
 			QueryID:   qid,
 			UserID:    uid,
@@ -1046,27 +1027,29 @@ func (e *Engine) extractEvents(val tl.Dynamic) []*middleware.Event {
 			MessageID: msgID,
 			Text:      text,
 			Raw:       val,
-		}}
+		}
 	case "updateBotChatInviteRequester":
+		val := tlpack.ObjectToDynamic(obj)
 		qid, _ := asInt64(val.Fields["query_id"])
 		uid, _ := asInt64(val.Fields["user_id"])
 		chatID := peerID(val.Fields["peer"])
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:    middleware.KindJoinRequest,
 			QueryID: qid,
 			UserID:  uid,
 			ChatID:  chatID,
 			Raw:     val,
-		}}
+		}
 	case "updateBotPrecheckoutQuery":
+		val := tlpack.ObjectToDynamic(obj)
 		qid, _ := asInt64(val.Fields["query_id"])
 		uid, _ := asInt64(val.Fields["user_id"])
-		return []*middleware.Event{{
+		return &middleware.Event{
 			Kind:    middleware.KindPrecheckout,
 			QueryID: qid,
 			UserID:  uid,
 			Raw:     val,
-		}}
+		}
 	}
 	return nil
 }
