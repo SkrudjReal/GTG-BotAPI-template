@@ -107,40 +107,39 @@ func (e *Engine) buildStartView(ctx context.Context, userID int64, startParam st
 			i18n.T(lang, "start.tip_body", e.BotUsername()),
 		))
 
+	// Restrained color hierarchy: 1 primary CTA, all secondary actions neutral with white iOS icons.
 	kb := rich.NewKeyboard().
 		Row(
 			e.miniAppButton(isPrivate, i18n.T(lang, "btn.miniapp"), rich.StylePrimary),
 		).
 		Row(
-			rich.CallbackButton(i18n.T(lang, "btn.help"), "menu:help", rich.StyleSuccess, rich.DefaultIcons.Sparkle.ID),
-			rich.CallbackButton(i18n.T(lang, "btn.html_demo"), "demo:html", rich.StyleDefault, rich.DefaultIcons.Terminal.ID),
+			rich.NeutralCallback(i18n.T(lang, "btn.help"), "menu:help", rich.DefaultIcons.Help.ID),
+			rich.NeutralCallback(i18n.T(lang, "btn.html_demo"), "demo:html", rich.DefaultIcons.Terminal.ID),
 		)
 
 	if isPrivate {
 		info := i18n.Info(lang)
 		kb.Row(
-			rich.CallbackButton(fmt.Sprintf("🌐 %s (%s)", i18n.T(lang, "btn.lang"), info.Flag), "menu:lang", rich.StyleDefault, 0),
-			rich.SwitchInlineButton(
+			rich.NeutralCallback(fmt.Sprintf("%s (%s)", i18n.T(lang, "btn.lang"), info.Flag), "menu:lang", rich.DefaultIcons.Settings.ID),
+			rich.NeutralSwitchInline(
 				i18n.T(lang, "btn.inline_any"),
 				"card ",
 				false,
 				[]string{"inlineQueryPeerTypePM", "inlineQueryPeerTypeChat", "inlineQueryPeerTypeMegagroup"},
-				rich.StyleDefault,
 				rich.DefaultIcons.Search.ID,
 			),
 		)
 	} else {
 		kb.Row(
-			rich.SwitchInlineButton(
+			rich.NeutralSwitchInline(
 				i18n.T(lang, "btn.inline_any"),
 				"card ",
 				false,
 				[]string{"inlineQueryPeerTypePM", "inlineQueryPeerTypeChat", "inlineQueryPeerTypeMegagroup"},
-				rich.StyleDefault,
 				rich.DefaultIcons.Search.ID,
 			),
 		)
 	}
 
-	return rm, kb
+	return rm, kb.EnforceRestraint(1)
 }

@@ -3,6 +3,12 @@ package rich
 import "github.com/i-execute/GTG/tl"
 
 // ButtonStyle maps to Telegram Layer 236 keyboardButtonStyle#4fdd3430.
+//
+// Restrained color policy (avoid rainbow keyboards):
+//   - StyleDefault (70-85% of buttons): standard options, navigation ("Back", "Settings", "Help", "Refresh").
+//   - StyleSuccess (max 1 per screen): visual hint for the recommended / best option (e.g. "SBP • 0% fee", "Confirm", "Start").
+//   - StylePrimary (0-1 per screen): main CTA / navigation focus (e.g. "Open Mini App"); avoid pairing with StyleSuccess unless needed.
+//   - StyleDanger (only when destructive): "Delete", "Cancel", "Stop", "Reset".
 type ButtonStyle uint8
 
 const (
@@ -107,6 +113,54 @@ func DisabledButton(text string, iconID int64) InlineButton {
 	}
 }
 
+// --- Semantic button helpers (restrained color policy) ---
+
+// RecommendedCallback marks the single best / suggested option in green
+// (e.g. best payment rail like SBP, confirm purchase, start service).
+func RecommendedCallback(text, data string, iconID int64) InlineButton {
+	return CallbackButton(text, data, StyleSuccess, iconID)
+}
+
+// RecommendedURL marks a recommended external/payment link in green.
+func RecommendedURL(text, targetURL string, iconID int64) InlineButton {
+	return URLButton(text, targetURL, StyleSuccess, iconID)
+}
+
+// PrimaryCallback marks the primary navigation CTA in blue.
+func PrimaryCallback(text, data string, iconID int64) InlineButton {
+	return CallbackButton(text, data, StylePrimary, iconID)
+}
+
+// PrimaryWebApp marks a Mini App primary launch CTA in blue.
+func PrimaryWebApp(text, webAppURL string, iconID int64) InlineButton {
+	return WebAppButton(text, webAppURL, StylePrimary, iconID)
+}
+
+// DangerCallback marks destructive or cancel actions in red ("Delete", "Cancel", "Stop").
+func DangerCallback(text, data string, iconID int64) InlineButton {
+	return CallbackButton(text, data, StyleDanger, iconID)
+}
+
+// NeutralCallback builds a clean uncolored button with an adaptive white icon.
+func NeutralCallback(text, data string, iconID int64) InlineButton {
+	return CallbackButton(text, data, StyleDefault, iconID)
+}
+
+// NeutralURL builds an uncolored URL button with an adaptive white icon.
+func NeutralURL(text, targetURL string, iconID int64) InlineButton {
+	return URLButton(text, targetURL, StyleDefault, iconID)
+}
+
+// NeutralCopy builds an uncolored copy-text button with an adaptive white icon.
+func NeutralCopy(text, copyText string, iconID int64) InlineButton {
+	return CopyButton(text, copyText, StyleDefault, iconID)
+}
+
+// NeutralSwitchInline builds an uncolored inline-switch button with an adaptive white icon.
+func NeutralSwitchInline(text, query string, samePeer bool, peerTypes []string, iconID int64) InlineButton {
+	return SwitchInlineButton(text, query, samePeer, peerTypes, StyleDefault, iconID)
+}
+
 // Keyboard builds a Layer 236 replyInlineMarkup#b2b15770.
 type Keyboard struct {
 	rows       [][]InlineButton
@@ -125,6 +179,61 @@ func (k *Keyboard) ForceReply() *Keyboard {
 func (k *Keyboard) Row(buttons ...InlineButton) *Keyboard {
 	if len(buttons) > 0 {
 		k.rows = append(k.rows, buttons)
+	}
+	return k
+}
+
+// AccentStats counts buttons per visual style for UI restraint checks.
+func (k *Keyboard) AccentStats() (success, primary, danger, neutral int) {
+	for _, row := range k.rows {
+		for _, btn := range row {
+			switch btn.Style {
+			case StyleSuccess:
+				success++
+			case StylePrimary:
+				primary++
+			case StyleDanger:
+				danger++
+			default:
+				neutral++
+			}
+		}
+	}
+	return
+}
+
+// EnforceRestraint caps non-destructive colored accent buttons (StyleSuccess +
+// StylePrimary) on a single keyboard to maxAccents (recommended: 1 or 2) so
+// menus stay clean and color remains a meaningful hint rather than visual noise.
+// StyleSuccess takes priority over StylePrimary; StyleDanger is preserved.
+func (k *Keyboard) EnforceRestraint(maxAccents int) *Keyboard {
+	if maxAccents < 0 {
+		maxAccents = 0
+	}
+	used := 0
+	// First pass: keep green recommended hints (up to maxAccents).
+	for r := range k.rows {
+		for c := range k.rows[r] {
+			if k.rows[r][c].Style == StyleSuccess {
+				if used < maxAccents {
+					used++
+				} else {
+					k.rows[r][c].Style = StyleDefault
+				}
+			}
+		}
+	}
+	// Second pass: keep blue primary CTAs only within remaining budget.
+	for r := range k.rows {
+		for c := range k.rows[r] {
+			if k.rows[r][c].Style == StylePrimary {
+				if used < maxAccents {
+					used++
+				} else {
+					k.rows[r][c].Style = StyleDefault
+				}
+			}
+		}
 	}
 	return k
 }

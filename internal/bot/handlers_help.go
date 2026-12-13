@@ -56,21 +56,21 @@ func (e *Engine) buildHelpView(ctx context.Context, userID int64, isPrivate bool
 
 	kb := rich.NewKeyboard().
 		Row(
-			rich.CallbackButton(i18n.T(lang, "btn.back_start"), "menu:start", rich.StylePrimary, rich.DefaultIcons.Rocket.ID),
-			e.miniAppButton(isPrivate, i18n.T(lang, "btn.miniapp_short"), rich.StyleSuccess),
+			rich.NeutralCallback(i18n.T(lang, "btn.back_start"), "menu:start", rich.DefaultIcons.Back.ID),
+			e.miniAppButton(isPrivate, i18n.T(lang, "btn.miniapp_short"), rich.StylePrimary),
 		)
 	if isPrivate {
 		info := i18n.Info(lang)
 		kb.Row(
-			rich.CallbackButton(fmt.Sprintf("🌐 %s (%s)", i18n.T(lang, "btn.lang"), info.Flag), "menu:lang", rich.StyleDefault, 0),
-			rich.CallbackButton(i18n.T(lang, "btn.close"), "menu:close", rich.StyleDanger, rich.DefaultIcons.Close.ID),
+			rich.NeutralCallback(fmt.Sprintf("%s (%s)", i18n.T(lang, "btn.lang"), info.Flag), "menu:lang", rich.DefaultIcons.Settings.ID),
+			rich.DangerCallback(i18n.T(lang, "btn.close"), "menu:close", rich.DefaultIcons.Close.ID),
 		)
 	} else {
 		kb.Row(
-			rich.SwitchInlineButton(i18n.T(lang, "btn.inline_here"), "card Hello!", true, nil, rich.StyleDefault, rich.DefaultIcons.Search.ID),
-			rich.CallbackButton(i18n.T(lang, "btn.close"), "menu:close", rich.StyleDanger, rich.DefaultIcons.Close.ID),
+			rich.NeutralSwitchInline(i18n.T(lang, "btn.inline_here"), "card Hello!", true, nil, rich.DefaultIcons.Search.ID),
+			rich.DangerCallback(i18n.T(lang, "btn.close"), "menu:close", rich.DefaultIcons.Close.ID),
 		)
 	}
 
-	return rm, kb
+	return rm, kb.EnforceRestraint(1)
 }

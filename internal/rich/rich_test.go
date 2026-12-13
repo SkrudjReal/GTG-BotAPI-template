@@ -292,3 +292,74 @@ func BenchmarkNormalizeTGEmojiWithTags(b *testing.B) {
 		_ = rich.NormalizeTGEmoji(src)
 	}
 }
+
+func TestEmbeddedEmojiCatalogWhiteThemeAndSemanticPicker(t *testing.T) {
+	cat := rich.DefaultCatalog()
+	if cat.Len() < 1700 {
+		t.Fatalf("expected 1748 embedded described emojis, got %d", cat.Len())
+	}
+
+	// Verify core DefaultIcons are verified adaptive white tgiosicons.
+	whiteCheck := []struct {
+		name string
+		icon rich.CustomEmoji
+	}{
+		{"Sparkle", rich.DefaultIcons.Sparkle},
+		{"Rocket", rich.DefaultIcons.Rocket},
+		{"Shield", rich.DefaultIcons.Shield},
+		{"Terminal", rich.DefaultIcons.Terminal},
+		{"WebApp", rich.DefaultIcons.WebApp},
+		{"Search", rich.DefaultIcons.Search},
+		{"Group", rich.DefaultIcons.Group},
+		{"Check", rich.DefaultIcons.Check},
+		{"Warning", rich.DefaultIcons.Warning},
+		{"Close", rich.DefaultIcons.Close},
+		{"Settings", rich.DefaultIcons.Settings},
+		{"Refresh", rich.DefaultIcons.Refresh},
+		{"Back", rich.DefaultIcons.Back},
+		{"Wallet", rich.DefaultIcons.Wallet},
+		{"Delete", rich.DefaultIcons.Delete},
+	}
+	for _, tc := range whiteCheck {
+		entry, ok := cat.ByID(tc.icon.ID)
+		if !ok {
+			t.Fatalf("DefaultIcons.%s (%d) not found in embedded catalog", tc.name, tc.icon.ID)
+		}
+		if !entry.TextColor || entry.Pack != "tgiosicons" {
+			t.Fatalf("DefaultIcons.%s should be adaptive white tgiosicons, got pack=%s tc=%v", tc.name, entry.Pack, entry.TextColor)
+		}
+	}
+
+	// Verify semantic picking on Russian and English UI intents returns white icons by default.
+	for _, q := range []string{"оплата сбп", "настройки", "обновить", "удалить", "поиск", "заказы", "back"} {
+		picked := rich.PickWhite(q)
+		entry, ok := cat.ByID(picked.ID)
+		if !ok || !entry.White {
+			t.Fatalf("PickWhite(%q) returned non-white or unknown emoji: %+v", q, picked)
+		}
+	}
+
+	// Verify themed pack picking (e.g. GitHub logo in SocialEmojis).
+	gh := rich.PickSemantic("github", "SocialEmojis")
+	if entry, ok := cat.ByID(gh.ID); !ok || entry.Pack != "SocialEmojis" {
+		t.Fatalf("PickSemantic(github, SocialEmojis) unexpected: %+v", gh)
+	}
+}
+
+func TestKeyboardColorRestraintPolicy(t *testing.T) {
+	// Simulate an over-colored payment keyboard where an agent accidentally marked
+	// multiple buttons as colored accents; EnforceRestraint(1) keeps only the
+	// single green recommended hint (e.g. SBP) plus any explicit Danger button.
+	kb := rich.NewKeyboard().
+		Row(rich.RecommendedCallback("СБП • 0% (лучший выбор)", "pay:sbp", rich.DefaultIcons.Wallet.ID)).
+		Row(rich.PrimaryCallback("CryptoBot • 3%", "pay:cb", rich.DefaultIcons.TON.ID)).
+		Row(rich.RecommendedCallback("XRocket • 1.5%", "pay:xr", rich.DefaultIcons.Rocket.ID)).
+		Row(rich.NeutralCallback("Назад", "menu:start", rich.DefaultIcons.Back.ID)).
+		Row(rich.DangerCallback("Отмена", "menu:cancel", rich.DefaultIcons.Close.ID)).
+		EnforceRestraint(1)
+
+	succ, prim, dang, neut := kb.AccentStats()
+	if succ != 1 || prim != 0 || dang != 1 || neut != 3 {
+		t.Fatalf("expected restrained palette (success=1, primary=0, danger=1, neutral=3), got (%d, %d, %d, %d)", succ, prim, dang, neut)
+	}
+}

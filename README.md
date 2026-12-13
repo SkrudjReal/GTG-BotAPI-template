@@ -24,7 +24,7 @@ Production-ready Go bot template built on [i-execute/GTG](https://github.com/i-e
 | | Package | Purpose |
 | :--- | :--- | :--- |
 | ✦ Engine | `internal/bot` | MTProto 2.0 vault bootstrap, DC migration, KeepAlive, zero-Dynamic `tlpack.Object` fast-filter, MTProto profile/avatar sync |
-| ✧ Rich UI | `internal/rich` | Layer 236 `InputRichMessage`, `pageBlockThinking`, `pageBlockTable`, native `Checklist`, styled keyboards, zero-regex `<tg-emoji>` |
+| ✧ Rich UI | `internal/rich`, `cmd/emoji-pick` | Minimalist white `tgiosicons` theme, embedded 1,748-emoji semantic catalog (`PickWhite`/`PickSemantic`), restrained button accents, Layer 236 `InputRichMessage` |
 | ◇ i18n | `internal/i18n` | Automatic Telegram `lang_code` detection (`en`, `ru`, `uk`, `es`, `de`, `fr`) + global per-user inline `/lang` selector |
 | ◇ Middleware | `internal/middleware` | Default throttling (Memory / Redis), 4096-stripe per-user serializer, admin bypass, panic recovery |
 | ◇ AI Module | `internal/ai` | Isolated Codex & AGY OAuth `HOME`, calibrated decisions (Luna / Jev / Gemini / Laya), Gemini Embeddings |
@@ -35,7 +35,7 @@ Production-ready Go bot template built on [i-execute/GTG](https://github.com/i-e
 
 - **Ephemeral Messages (10.5)**: `ephemeral.sendMessage`, `ephemeral.editMessage`, `ephemeral.deleteMessage`, `updateNewEphemeralMessage` / `updateEphemeralBotCallbackQuery`, `/ephemeral`, and `ephemeral: true` group commands.
 - **Streaming RichMessage Drafts (10.1–10.3)**: `messages.setTyping` + `inputSendMessageRichMessageDraftAction` (`can_stop`, `keep_on_stop`) with `pageBlockThinking`.
-- **Rich Blocks & Keyboards**: `pageBlockTable` (`bordered`/`striped`/`compact`), native Layer 236 `Checklist` (`pageListItemText` checkboxes), `textDate`, `textTonAddress`, `textButton` + `richButtonStyle`, `inlineButtonTypeDisabled`, `force_reply`, styled buttons (`primary`/`danger`/`success`), and small `/start` web-page preview (`inputMediaWebPage` + `invert_media`).
+- **Rich Blocks, White Theme & Restrained Buttons**: minimalist white adaptive `tgiosicons` default palette (`DefaultIcons`), embedded **1,748 described Premium Emojis** (`emoji_catalog.json.gz`, 52 KiB) with semantic `PickWhite`/`PickSemantic` + `cmd/emoji-pick` CLI, disciplined button color helpers (`RecommendedCallback` green hint for best option e.g. SBP, `Primary*`, `DangerCallback`, `Neutral*`, `EnforceRestraint`), `pageBlockTable`, native Layer 236 `Checklist`, and small `/start` web-page preview (`inputMediaWebPage` + `invert_media`). See [AGENTS.md](AGENTS.md) for the UI & color restraint contract.
 - **Bot Profile & i18n**: automatic MTProto sync of embedded avatar (`photos.uploadProfilePhoto`) and English name/about/description (`bots.setBotInfo` with SHA-256 stamp), plus automatic Telegram interface language detection with `/lang` inline switching in private chat.
 - **Widgets, Guest Mode & Guard Bot**: `updateBotWidgetQuery` → `messages.setBotWidgetQueryAnswer`, full **Guest Mode** (`handlers_guest.go`: `@bot card`, `@bot chat`, `@bot decide`, `@bot help`, `reference_messages` + `/guest`), `updateBotChatInviteRequester` → `bots.setJoinChatResults`.
 - **Bot Settings, Checklists & Stars**: `bots.setBotSettings`, `inputMediaTodo` with Layer 236 `RichMessage` checkbox fallback (`/checklist`), `messages.toggleSuggestedPostApproval`, `updateBotPrecheckoutQuery`.
