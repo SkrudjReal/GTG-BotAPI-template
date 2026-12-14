@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/i-execute/GTG-BotAPI-template/internal/middleware"
 	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
 	"github.com/i-execute/GTG-BotAPI-template/internal/rich"
+	"github.com/i-execute/GTG-BotAPI-template/internal/vault"
 	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/entities"
 	"github.com/i-execute/GTG/schema"
@@ -31,24 +34,34 @@ import (
 	"github.com/i-execute/GTG/tlpack"
 )
 
-const maxChatMeta = 65536
+const (
+	maxChatMeta       = 65536
+	maxPersistedPeers = 50000
+)
+
+var (
+	errVaultTokenMismatch = errors.New("bot: vault session does not match configured BOT_TOKEN")
+	errVaultCorrupt       = errors.New("bot: existing vault could not be loaded")
+)
 
 // Engine wraps a GTG MTProto Managed client, entity cache, middleware pipeline,
 // and command/inline/callback/group handlers.
 type Engine struct {
-	cfg          config.Config
-	log          *slog.Logger
-	repo         domain.Repository
-	cache        cache.Store
-	broker       broker.Publisher
-	metrics      *observability.Metrics
-	aiRunner     *ai.AgentRunner
-	decider      *ai.DecisionClient
-	embeddings   *ai.GeminiEmbeddings
-	managed      *client.Managed
-	schemaLoader *schema.Loader
-	entities     *entities.Cache
-	dispatch     middleware.HandlerFunc
+	cfg           config.Config
+	log           *slog.Logger
+	repo          domain.Repository
+	cache         cache.Store
+	broker        broker.Publisher
+	metrics       *observability.Metrics
+	aiRunner      *ai.AgentRunner
+	decider       *ai.DecisionClient
+	embeddings    *ai.GeminiEmbeddings
+	managed       *client.Managed
+	schemaLoader  *schema.Loader
+	entities      *entities.Cache
+	dispatch      middleware.HandlerFunc
+	botAPIBaseURL string
+	httpClient    *http.Client
 
 	mu               sync.RWMutex
 	selfID           int64
@@ -146,9 +159,19 @@ func NewEngine(
 	return e
 }
 
-// Run supervises the MTProto bot session with automatic exponential-backoff
-// reconnection on transient disconnects / EOF until ctx is canceled.
+// Run supervises the MTProto bot session with an exclusive vault lock and
+// exponential-backoff reconnection on transient disconnects / EOF until ctx is
+// canceled. Fatal vault/token mismatches stop immediately without clobbering
+// the vault.
 func (e *Engine) Run(ctx context.Context) error {
+	lock, err := vault.Acquire(e.cfg.VaultPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = lock.Release()
+	}()
+
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {
@@ -156,6 +179,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		err := e.runSession(ctx)
 		if ctx.Err() != nil || err == nil {
 			return nil
+		}
+		if errors.Is(err, errVaultTokenMismatch) || errors.Is(err, errVaultCorrupt) {
+			return err
 		}
 		if time.Since(started) > 30*time.Second {
 			backoff = time.Second
@@ -182,7 +208,7 @@ func (e *Engine) Run(ctx context.Context) error {
 }
 
 func (e *Engine) runSession(ctx context.Context) error {
-	cliCfg, err := e.loadOrBootstrapConfig(ctx)
+	cliCfg, loadedFromVault, err := e.loadOrBootstrapConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -209,21 +235,47 @@ func (e *Engine) runSession(ctx context.Context) error {
 		return fmt.Errorf("bot: dial managed: %w", err)
 	}
 	e.managed = managed
+	authorized := false
 	defer func() {
-		_ = e.saveVaultState()
+		if authorized {
+			_ = e.saveVaultState()
+		}
 		_ = managed.Close()
+		e.managed = nil
 	}()
 
-	// Reuse an already-authorized vault session without calling auth.importBotAuthorization
-	// again (prevents RPC 420 FLOOD_WAIT on restarts/reconnects).
-	if err := e.loadSelf(ctx); err != nil {
+	// Authorize only on a fresh session (or when a stored vault key is explicitly
+	// rejected as unauthorized). Transient network errors on an existing vault
+	// must NOT call auth.importBotAuthorization again (prevents FLOOD_WAIT and
+	// preserves the valid vault).
+	if !loadedFromVault {
 		if _, authErr := managed.AuthorizeBot(ctx, []byte(e.cfg.BotToken)); authErr != nil {
 			return fmt.Errorf("bot: auth.importBotAuthorization: %w", authErr)
 		}
 		if err := e.loadSelf(ctx); err != nil {
 			return fmt.Errorf("bot: load self: %w", err)
 		}
+	} else if err := e.loadSelf(ctx); err != nil {
+		if !isUnauthorizedError(err) {
+			return fmt.Errorf("bot: verify stored session: %w", err)
+		}
+		if _, authErr := managed.AuthorizeBot(ctx, []byte(e.cfg.BotToken)); authErr != nil {
+			return fmt.Errorf("bot: re-authorize bot: %w", authErr)
+		}
+		if err := e.loadSelf(ctx); err != nil {
+			return fmt.Errorf("bot: load self after re-auth: %w", err)
+		}
 	}
+
+	if expectedID, ok := botIDFromToken(e.cfg.BotToken); ok && e.SelfID() != expectedID {
+		return fmt.Errorf("%w: vault bot_id=%d, token bot_id=%d", errVaultTokenMismatch, e.SelfID(), expectedID)
+	}
+	authorized = true
+	e.seedEntitiesFromRepo(ctx)
+	if err := e.saveVaultState(); err != nil {
+		e.log.Warn("vault save failed", "err", err)
+	}
+
 	e.mu.RLock()
 	alreadyBootstrapped := e.bootstrapped
 	e.mu.RUnlock()
@@ -259,9 +311,6 @@ func (e *Engine) runSession(ctx context.Context) error {
 		e.bootstrapped = true
 		e.mu.Unlock()
 	}
-	if err := e.saveVaultState(); err != nil {
-		e.log.Warn("vault save failed", "err", err)
-	}
 	if _, err := managed.Call(ctx, tl.Dynamic{Name: "updates.getState", Fields: map[string]any{}}); err != nil {
 		e.log.Warn("updates.getState failed", "err", err)
 	}
@@ -273,7 +322,7 @@ func (e *Engine) runSession(ctx context.Context) error {
 		"schema_mode", e.cfg.SchemaMode,
 		"inline_mode", e.InlineEnabled(),
 		"guest_mode", e.GuestChatEnabled(),
-		"dc", e.cfg.DC,
+		"dc", managed.Config().DC,
 		"workers", e.cfg.EventWorkers,
 		"db", e.cfg.DBDriver,
 		"cache", e.cfg.CacheDriver,
@@ -350,30 +399,39 @@ func (e *Engine) GuestChatEnabled() bool {
 	return e.guestChatEnabled
 }
 
-func (e *Engine) loadOrBootstrapConfig(ctx context.Context) (client.Config, error) {
-	cred, err := e.vaultCredential()
-	if err != nil {
-		return client.Config{}, err
-	}
-	defer cred.Destroy()
+func (e *Engine) loadOrBootstrapConfig(ctx context.Context) (client.Config, bool, error) {
+	if e.cfg.VaultPath != "" {
+		cred, err := e.vaultCredential()
+		if err != nil {
+			return client.Config{}, false, err
+		}
+		defer cred.Destroy()
 
-	if store, err := session.LoadFile(e.cfg.VaultPath, cred); err == nil {
-		acc, getErr := store.Get("bot")
-		store.Destroy()
-		if getErr == nil {
-			cfg, cfgErr := client.ConfigFromAccount(acc, e.cfg.APIID, []byte(e.cfg.APIHash))
-			acc.Destroy()
-			if cfgErr == nil {
-				e.log.Info("restored MTProto session from vault", "path", e.cfg.VaultPath, "dc", cfg.DC)
-				return cfg, nil
+		if store, err := session.LoadFile(e.cfg.VaultPath, cred); err == nil {
+			acc, getErr := store.Get("bot")
+			store.Destroy()
+			if getErr != nil {
+				return client.Config{}, false, fmt.Errorf("%w: missing bot account entry: %v", errVaultCorrupt, getErr)
 			}
+			cfg, cfgErr := client.ConfigFromAccount(acc, e.cfg.APIID, []byte(e.cfg.APIHash))
+			peers := append([]session.Peer(nil), acc.Peers...)
+			acc.Destroy()
+			if cfgErr != nil {
+				return client.Config{}, false, fmt.Errorf("%w: invalid bot account config: %v", errVaultCorrupt, cfgErr)
+			}
+			e.restorePeers(peers)
+			e.log.Info("restored MTProto session from vault", "path", e.cfg.VaultPath, "dc", cfg.DC, "cached_peers", len(peers))
+			return cfg, true, nil
+		} else if _, statErr := os.Stat(e.cfg.VaultPath); !errors.Is(statErr, os.ErrNotExist) {
+			// Never silently overwrite an existing vault that failed to decrypt or load.
+			return client.Config{}, false, fmt.Errorf("%w (%s): %v", errVaultCorrupt, e.cfg.VaultPath, err)
 		}
 	}
 
 	endpoint := dcEndpoint(e.cfg.DC)
 	res, err := client.CreateAuthKey(ctx, endpoint, client.Intermediate, e.cfg.TestDC, e.cfg.DC)
 	if err != nil {
-		return client.Config{}, fmt.Errorf("bot: create auth key on dc%d: %w", e.cfg.DC, err)
+		return client.Config{}, false, fmt.Errorf("bot: create auth key on dc%d: %w", e.cfg.DC, err)
 	}
 	return client.Config{
 		Endpoint:      res.Endpoint,
@@ -388,7 +446,7 @@ func (e *Engine) loadOrBootstrapConfig(ctx context.Context) (client.Config, erro
 		AppVersion:    "1.0.0",
 		Language:      "en",
 		DC:            res.DC,
-	}, nil
+	}, false, nil
 }
 
 func (e *Engine) saveVaultState() error {
@@ -418,6 +476,8 @@ func (e *Engine) saveVaultState() error {
 		AuthKey:    append([]byte(nil), cfg.AuthKey...),
 		ServerSalt: cfg.ServerSalt,
 		TimeOffset: cfg.TimeOffset,
+		UserID:     e.SelfID(),
+		Peers:      e.snapshotPeers(),
 		Updates:    session.Updates{Channels: make(map[int64]int32)},
 	}
 	defer acc.Destroy()
@@ -425,6 +485,111 @@ func (e *Engine) saveVaultState() error {
 		return err
 	}
 	return session.SaveFile(e.cfg.VaultPath, store, cred)
+}
+
+func (e *Engine) snapshotPeers() []session.Peer {
+	snap := e.entities.Snapshot()
+	peers := make([]session.Peer, 0, min(len(snap), maxPersistedPeers))
+	for _, ent := range snap {
+		if len(peers) >= maxPersistedPeers {
+			break
+		}
+		if ent.Min {
+			continue
+		}
+		var kind string
+		switch ent.Kind {
+		case entities.User:
+			if ent.AccessHash == 0 {
+				continue
+			}
+			kind = "user"
+		case entities.Chat:
+			kind = "chat"
+		case entities.Channel:
+			if ent.AccessHash == 0 {
+				continue
+			}
+			kind = "channel"
+		default:
+			continue
+		}
+		peers = append(peers, session.Peer{
+			ID:         ent.ID,
+			AccessHash: ent.AccessHash,
+			Kind:       kind,
+		})
+	}
+	return peers
+}
+
+func (e *Engine) restorePeers(peers []session.Peer) {
+	for _, p := range peers {
+		if p.ID == 0 {
+			continue
+		}
+		var kind entities.Kind
+		switch p.Kind {
+		case "user":
+			kind = entities.User
+		case "chat":
+			kind = entities.Chat
+		case "channel":
+			kind = entities.Channel
+		default:
+			continue
+		}
+		_ = e.entities.Put(entities.Entity{
+			ID:         p.ID,
+			AccessHash: p.AccessHash,
+			Kind:       kind,
+		})
+	}
+}
+
+func (e *Engine) seedEntitiesFromRepo(ctx context.Context) {
+	if e.repo == nil {
+		return
+	}
+	chats, err := e.repo.ListActiveChats(ctx, 10000)
+	if err != nil {
+		return
+	}
+	for _, c := range chats {
+		if c.ID == 0 {
+			continue
+		}
+		if c.Kind == domain.ChatGroup {
+			_ = e.entities.Put(entities.Entity{ID: c.ID, Kind: entities.Chat})
+		} else if c.AccessHash != 0 {
+			_ = e.entities.Put(entities.Entity{
+				ID:         c.ID,
+				AccessHash: c.AccessHash,
+				Username:   c.Username,
+				Kind:       entities.Channel,
+			})
+		}
+	}
+}
+
+func botIDFromToken(token string) (int64, bool) {
+	prefix, _, ok := strings.Cut(strings.TrimSpace(token), ":")
+	if !ok || prefix == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(prefix, 10, 64)
+	return id, err == nil && id > 0
+}
+
+func isUnauthorizedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "AUTH_KEY_UNREGISTERED") ||
+		strings.Contains(msg, "SESSION_REVOKED") ||
+		strings.Contains(msg, "UNAUTHORIZED") ||
+		strings.Contains(msg, "USER_DEACTIVATED")
 }
 
 func (e *Engine) vaultCredential() (session.Credential, error) {
@@ -567,6 +732,7 @@ func (e *Engine) SendHTML(ctx context.Context, chatID int64, htmlText string, kb
 	if err != nil {
 		return err
 	}
+	ents = e.upgradeMentionEntities(ents)
 	flags := int32(0)
 	fields := map[string]any{
 		"peer":      peer,
@@ -627,6 +793,7 @@ func (e *Engine) SendHTMLWithPreview(ctx context.Context, chatID int64, htmlText
 	if err != nil {
 		return err
 	}
+	ents = e.upgradeMentionEntities(ents)
 	flags := int32(0)
 	fields := map[string]any{
 		"peer":      peer,
@@ -662,6 +829,7 @@ func (e *Engine) EditHTMLWithPreview(ctx context.Context, chatID int64, msgID in
 	if err != nil {
 		return err
 	}
+	ents = e.upgradeMentionEntities(ents)
 	flags := int32(1 << 11) // message
 	fields := map[string]any{
 		"peer":    peer,
@@ -687,6 +855,41 @@ func (e *Engine) EditHTMLWithPreview(ctx context.Context, chatID int64, msgID in
 	fields["flags"] = flags
 	_, err = e.managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: fields})
 	return err
+}
+
+// upgradeMentionEntities converts read-only messageEntityMentionName emitted by
+// GTG/html for <a href="tg://user?id=..."> into sendable
+// inputMessageEntityMentionName when the target user's access_hash is cached.
+func (e *Engine) upgradeMentionEntities(ents []any) []any {
+	if len(ents) == 0 {
+		return ents
+	}
+	out := make([]any, 0, len(ents))
+	for _, raw := range ents {
+		ent, ok := raw.(tl.Dynamic)
+		if !ok || ent.Name != "messageEntityMentionName" {
+			out = append(out, raw)
+			continue
+		}
+		uid, _ := asInt64(ent.Fields["user_id"])
+		if uid == 0 {
+			continue
+		}
+		if cached, found := e.entities.GetID(uid); found && cached.Kind == entities.User && cached.AccessHash != 0 {
+			out = append(out, tl.Dynamic{
+				Name: "inputMessageEntityMentionName",
+				Fields: map[string]any{
+					"offset": ent.Fields["offset"],
+					"length": ent.Fields["length"],
+					"user_id": tl.Dynamic{
+						Name:   "inputUser",
+						Fields: map[string]any{"user_id": cached.ID, "access_hash": cached.AccessHash},
+					},
+				},
+			})
+		}
+	}
+	return out
 }
 
 func (e *Engine) EditRichMessage(ctx context.Context, chatID int64, msgID int32, rm *rich.Message, kb *rich.Keyboard) error {
