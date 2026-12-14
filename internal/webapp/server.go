@@ -14,7 +14,7 @@ import (
 	"github.com/i-execute/GTG-BotAPI-template/internal/observability"
 )
 
-//go:embed static/*
+//go:embed static/index.html
 var staticFS embed.FS
 
 type Server struct {
